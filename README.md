@@ -230,14 +230,14 @@ encoder.flush(send);
 
 **Decoding**
 - Items that sit inside a chunk are decoded in place, with nothing extra.
-- An item that runs past the end of a chunk is gathered by a header-only scanner. The scanner allocates nothing and resumes where it stopped, so decoding is linear in the input whatever the chunking.
+- An item that runs past the end of a chunk is gathered by a header-only scanner. The scanner keeps one small entry per open container (so at most `maxDepth`) and resumes where it stopped, so decoding is linear in the input whatever the chunking.
 - Near the end of each chunk, items are checked with the scanner before decoding, so a cut-off item is detected without an exception.
 - Malformed input reports the same error code however it's chunked.
 - Errors carry absolute stream offsets.
 
 **Limits**
 - `maxItemBytes` (default 16 MiB) caps one item's encoded size. For an item that runs past the end of a chunk it's checked from headers before the bytes arrive, so a short header claiming a 4 GB string can't make the decoder buffer it. An item that arrives whole within one chunk is decoded in place and then checked.
-- All decode limits (`maxDepth`, `maxArrayLength`, `maxMapEntries`, the allocation budget) apply to each item.
+- All decode limits (`maxDepth`, `maxArrayLength`, `maxMapEntries`, the allocation budget) apply to each item. Depth and length limits are checked from headers as an item arrives, so a deeply nested item fails at the level that exceeds `maxDepth`, not after it has been buffered.
 
 **Encoding**
 - `chunkBytes: 0` (the default) emits one owned chunk per value: lowest latency, right for interactive transports.
@@ -318,7 +318,7 @@ interface SimpleValue { readonly simple: number }                  // simple(n)
 | CBOR | Encode from | Decode to |
 | --- | --- | --- |
 | Integers (major 0, 1) | `number` safe integers, `bigint` | `number`; `bigint` beyond ±2^53 |
-| Bignums (tags 2, 3) | `bigint` beyond 64 bits | `bigint` |
+| Bignums (tags 2, 3) | `bigint` beyond 64 bits | the integer: `number` when safe, else `bigint` |
 | Floats | other `number`s, as binary64 (or shortest, see below) | `number` (binary16/32/64) |
 | Text, byte strings | `string`, `Uint8Array` | `string`, `Uint8Array` (also from indefinite-length chunks) |
 | Arrays | arrays (holes and `undefined` as `f7`) | arrays (definite or indefinite) |
@@ -332,14 +332,20 @@ interface SimpleValue { readonly simple: number }                  // simple(n)
 
 Notes:
 
-- **Dates.** Tag 1 (epoch seconds) is exact. Tag 1 beyond the range of `Date` (±8.64e15 ms, about ±275,000 years) is an `invalid-tag-content` error rather than an Invalid Date. Tag 0 text is read with `Date.parse`, which is lenient: text without a time zone is read as local time, and an impossible day such as February 31 rolls over. For strict RFC 3339 checking, pass your own decoder: `tags: { 0: yourParser }`.
-- **Integers and floats.** Safe integers always encode as CBOR integers in their preferred width, so millisecond timestamps reach other languages as integers. `5n` encodes like `5`, because CBOR has one integer type, so it decodes as the number `5`. cbor-x decodes 64-bit integers as `BigInt` unless created with `int64AsNumber: true`.
+- **Dates.** Tag 1 (epoch seconds) is exact: every `Date` round-trips to the millisecond. Tag 1 beyond the range of `Date` (±8.64e15 ms, about ±275,000 years) is an `invalid-tag-content` error rather than an Invalid Date. Tag 0 text is read with `Date.parse`, which is lenient: text without a time zone is read as local time, and an impossible day such as February 31 rolls over. For strict RFC 3339 checking, pass your own decoder: `tags: { 0: yourParser }`.
+- **Integers and floats.** Safe integers always encode as CBOR integers in their preferred width, so millisecond timestamps reach other languages as integers. `5n` encodes like `5`, because CBOR has one integer type, so it decodes as the number `5`. Likewise a bignum is the integer it stands for (RFC 8949 §3.4.3): `c2 41 01` decodes as the number `1`, as `01` does. cbor-x decodes 64-bit integers as `BigInt` unless created with `int64AsNumber: true`.
 - **Objects:**
   - Encoding takes own enumerable string keys in `Object.keys` order, with the preferred header. Properties set to `undefined` are omitted, as in JSON. Symbol keys are ignored. `Set`, class instances and boxed primitives are rejected rather than silently flattened.
   - A `__proto__` key decodes as an own data property: no prototype pollution, no renaming.
 - **Maps.** In the default `'auto'` mode, a map whose keys are all text decodes as a plain object, so a `Map` with only string keys comes back as an object. Use `maps: 'map'` to always get `Map`.
-- **Duplicate keys** are rejected by default (`duplicateKeys: 'last-wins'` to keep the last). `Map` keys that are byte strings, arrays, maps or tags are compared as CBOR values, so equal ones are duplicates however they are encoded. With `'last-wins'` they merge as primitive keys do: the first key keeps its place and takes the last value. Keys are compared as the JavaScript values they decode to, so a few keys that CBOR tells apart count as equal: integer `0` and float `0.0` (both the number `0`), or a byte string and the same bytes in typed-array tag 64. Use `mapKeys: 'integer-or-text'` to reject float keys outright.
-- **Duplicate keys on encode.** A `Map` can hold keys that are distinct in JavaScript but the same CBOR value: `1` and `1n`, or two equal byte strings, arrays, maps, dates or tags. Encoding one is a `duplicate-key` error in every mode, since the output would be invalid CBOR. Only maps with a bigint or object key are checked, so integer- and text-keyed maps pay nothing.
+- **Duplicate keys** are rejected by default (`duplicateKeys: 'last-wins'` to keep the last). `Map` keys that are byte strings, arrays, maps or tags are compared as CBOR values, so equal ones are duplicates however they are encoded. With `'last-wins'` they merge as primitive keys do: the first key keeps its place and takes the last value. Keys are compared as the JavaScript values they decode to. An integer and a bignum of the same value are one key, as CBOR has it. A few keys that CBOR tells apart count as equal too: integer `0` and float `0.0` (both the number `0`), or a byte string and the same bytes in typed-array tag 64. Use `mapKeys: 'integer-or-text'` to reject float keys outright.
+- **Duplicate keys on encode.** A map can hold keys that are distinct in JavaScript but written as the same CBOR value:
+  - `1` and `1n`, or two equal byte strings, arrays, maps, dates or tags;
+  - a `Date` and `tagged(1, its seconds)`, a typed array and its tag over the same bytes, or a large `bigint` and its bignum tag;
+  - an integer and a bignum tag of the same value, such as `1` and `tagged(2, h'01')`;
+  - text keys that differ only in lone surrogates, since each is written as U+FFFD.
+
+  Encoding one is a `duplicate-key` error in every mode, since the output would be invalid CBOR. Keys that are different CBOR values still encode when pure-cbor would decode them alike, such as a byte string and `tagged(64, the same bytes)`; decoding that with default options is a `duplicate-key` error (see above). Only maps with a bigint or object key, or a key with a lone surrogate, are checked, so other maps pay nothing.
 - **Indefinite-length items** (`5f`, `7f`, `9f`, `bf` … `ff`) are accepted on decode, including in streams. pure-cbor always encodes definite lengths. Text chunks must each be valid UTF-8 (RFC 8949 §3.2.3). Chunks are joined into one buffer with no allocation per chunk, so a string split into one-byte chunks costs no more memory than its size.
 
 ### Encode options
@@ -364,7 +370,7 @@ decode(wire, { binaryOwnership: 'borrow' });   // views into the input; default 
 decode(wire, { invalidUtf8: 'replace' });      // default 'reject'
 decode(wire, { maxArrayLength: 10_000 });      // default 1,000,000 per array
 decode(wire, { maxMapEntries: 1_000 });        // default 1,000,000 per map
-decode(wire, { maxDepth: 32 });                // default 128 nested arrays/maps
+decode(wire, { maxDepth: 32 });                // default 128 nested arrays/maps/tags, at most 512
 decode(wire, { duplicateKeys: 'last-wins' });  // default 'reject'
 decode(wire, { maps: 'map' });                 // 'auto' (default), 'object' or 'map'
 decode(wire, { mapKeys: 'integer-or-text' });  // Map keys must be integers or text; default 'any'
@@ -375,12 +381,12 @@ decode(wire, { unknownTags: 'reject' });       // default 'tagged'; 'reject' als
 
 - Every container's declared length is checked against its limit and the remaining input before anything is allocated.
 - A per-decode item budget, bounded by the input length, stops a chain of nested headers from preallocating far more than the message could contain.
-- Deep input fails with `depth-limit` instead of overflowing the stack. Tags count toward depth too.
+- Deep input fails with `depth-limit` instead of overflowing the stack. Tags count toward depth too. A `maxDepth` above 512 is capped at 512: decoding recurses per level, and the deepest shapes (maps nested in map keys and values) need about 600 KB of stack there, against Node's default of 984 KB. They overflow it at about 800 levels.
 - Encoding enforces the same depth limit, counting the tags it writes for dates and bignums, so output within the limit decodes within it. This also turns cyclic input into a typed `depth-limit` error.
 
 This isn't a full memory-budget guarantee; apply message byte limits at the transport boundary too.
 
-- **Byte ownership:**
+- **Byte ownership:** a Node `Buffer` (or another `Uint8Array` subclass, or a `Uint8Array` from another realm) is read through a plain `Uint8Array` view of the same memory, so decoded byte strings are plain `Uint8Array`s and follow these modes like any others.
   - `'copy'` (default): byte strings are copied, so they're independent of the input. Those over 64 bytes from one decode share a per-decode arena, sized to what remains of the input (at most 64 KiB unless one byte string needs more). So one result can keep its siblings' bytes alive, and transferring one result's `buffer` to a worker would take its siblings with it.
   - `'copy-separate'`: every byte string and typed array gets its own exactly sized buffer.
   - `'borrow'`: views into the input wherever possible; aligned, native-endian typed arrays become views and others are copied. A small borrowed result can keep a large input alive.
