@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.2.0
+
+Fixes, found by checking pure-cbor against bugs reported in other CBOR libraries:
+
+- **Decoding from a Node `Buffer`.** `Buffer.prototype.slice` returns a view, not a copy.
+  - So in the default `'copy'` mode, byte strings of up to 64 bytes shared the caller's memory, as did every byte string with `'copy-separate'`. The map-key cache kept views into it too.
+  - When the caller reused the buffer, results changed, and a later message's key could come back renamed: `{rxle: 'admin'}`, decoded from the buffer that had held `{role: 'user'}`, came back as `{role: 'admin'}`. The cache could also keep up to 1,024 whole inputs alive.
+  - Input that isn't a plain `Uint8Array` is now read through a plain view of the same memory. Plain `Uint8Array` input was not affected.
+- **The stream decoder ignored `maxDepth` while buffering an item that spans chunks.**
+  - 8 MiB of nested `9f` was buffered, holding about 150 MiB of heap, before failing at `maxItemBytes`.
+  - The scanner now counts depth as the decoder does, so it fails with `depth-limit` at the level that exceeds it and holds no more than `maxDepth` entries.
+  - The error for deep input no longer depends on chunking: it was `truncated` in small chunks and `depth-limit` in one.
+  - `decode()` now checks a definite array's or map's depth from its header, before checking its length against the bytes left, as the stream does. So input that is both too deep and truncated is a `depth-limit` error there too.
+- **An integer key and a bignum of the same value were two keys.**
+  - `{1: 'a', 2(h'01'): 'b'}` decoded to a `Map` with keys `1` and `1n`, although `[1]` and `[2(h'01')]` as keys were one, and encoding the result back failed.
+  - A bignum now decodes as the integer it stands for (RFC 8949 §3.4.3): a number when safe, otherwise a bigint, as plain integers decode.
+  - **Behaviour change:** `c2 41 01` decodes as `1`, not `1n`. Values beyond ±2^53 are still bigints, and under `STRICT_DECODE` a COSE label written as a bignum now reads as the label.
+- **The encoder still wrote duplicate keys in two cases 1.1.1 missed.**
+  - Text keys that differ only in lone surrogates, each written as U+FFFD.
+  - A value beside a `tagged()` value written the same way, such as a `Date` and `tagged(1, its seconds)`, a typed array and its tag, or a large `bigint` and its bignum tag.
+  - Keys are now compared as the CBOR they are written as, and a bignum tag equals the integer it stands for. Only maps with a bigint or object key, or a key with a lone surrogate, are checked.
+- **A large `maxDepth` let deep input overflow the stack.** With `maxDepth: 1e6`, about 800 nested maps threw `RangeError: Maximum call stack size exceeded`, which `tryDecode` does not catch. `maxDepth` is now capped at 512, where the deepest shapes use about 600 KB of Node's 984 KB default stack.
+- **Some tag 1 dates decoded a millisecond off.** About 1 in 50 times just under 2^52 ms (around the year 141,000) came back a millisecond off, such as `new Date(4434869620090112)` as `…113`, because seconds × 1000 is rounded. The decoder now picks the millisecond that divides back to the content exactly, so every `Date` round-trips.
+
+Faster:
+
+- **Encoding objects with `floats: 'shortest'`** is about 25% faster, because text keys are written directly rather than through the general dispatcher.
+- **Decoding a stream in 100-byte chunks** is about a third faster (200 small records: 0.70 ms to 0.47 ms).
+
+Docs: the README and the documentation site describe these fixes, and the site's code excerpts follow the changed source.
+
 ## 1.1.1
 
 Fixes:
