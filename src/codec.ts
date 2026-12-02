@@ -42,8 +42,12 @@ function measure(value: Value, upper: boolean, depth: number, shortestFloats: bo
   if (Array.isArray(value)) return ArrayCodec.measure(value, upper, nestedDepth(depth), measure, shortestFloats);
   if (MapCodec.isPlainObject(value)) return MapCodec.measureObject(value, upper, nestedDepth(depth), measure, shortestFloats);
   if (arrayKind(value) !== undefined) return TypedArrayCodec.size(value as TypedArray);
-  if (typeof value === 'bigint') return Bignum.size(value);
+  if (typeof value === 'bigint') {
+    if (Bignum.isBignum(value)) nestedDepth(depth); // tag 2 or 3
+    return Bignum.size(value);
+  }
   if (value instanceof Date) {
+    nestedDepth(depth); // tag 1
     const seconds = Tag.epochSeconds(value);
     return 1 + (shortestFloats ? NumberCodec.sizeShortest(seconds) : NumberCodec.size(seconds));
   }
@@ -84,13 +88,16 @@ export function writeValue(writer: Writer, value: Value, depth: number): void {
   }
 }
 
-/** bigint, Date, Map, Tagged and SimpleValue. */
+/** bigint, Date, Map, Tagged and SimpleValue. Dates and bignums are tags, so
+ * like Tagged values they take a level of nesting, as the decoder counts them:
+ * output within the depth limit decodes within it. */
 function writeRareValue(writer: Writer, value: Value, depth: number): void {
   if (typeof value === 'bigint') {
+    if (Bignum.isBignum(value)) nestedDepth(depth); // tag 2 or 3
     ensure(writer, Bignum.size(value));
     writer.position = Bignum.write(writer.bytes, writer.position, value);
   } else if (value instanceof Date) {
-    writeDate(writer, value, false);
+    writeDate(writer, value, false, depth);
   } else if (value instanceof Map) {
     MapCodec.writeMap(writer, value, nestedDepth(depth), writeValue);
   } else if (Tag.isTagged(value)) {
@@ -105,7 +112,8 @@ function writeRareValue(writer: Writer, value: Value, depth: number): void {
   }
 }
 
-function writeDate(writer: Writer, date: Date, shortestFloats: boolean): void {
+function writeDate(writer: Writer, date: Date, shortestFloats: boolean, depth: number): void {
+  nestedDepth(depth); // tag 1
   const seconds = Tag.epochSeconds(date);
   ensure(writer, 10);
   writer.bytes[writer.position] = Tag.EPOCH_TIME_HEADER;
@@ -137,7 +145,7 @@ function optionsWriter(profile: EncodeProfile): WriteValue {
         MapCodec.checkKeys(value, headerOffset);
       }
     } else if (value instanceof Date) {
-      writeDate(writer, value, shortestFloats);
+      writeDate(writer, value, shortestFloats, depth);
     } else if (Tag.isTagged(value)) {
       ensure(writer, argumentSize(value.tag));
       writer.position = writeArgument(writer.bytes, writer.position, MajorBits.Tag, value.tag);

@@ -303,3 +303,18 @@ test('encoding a Map whose keys are equal CBOR values is a duplicate-key error',
     assert.equal(decode(encode(distinct, options)).size, distinct.size);
   }
 });
+
+test('dates and bignums count toward the depth limit, as the decoder counts them', () => {
+  const nestAround = (value, n) => { for (let i = 0; i < n; i++) value = [value]; return value; };
+  for (const leaf of [new Date(1500), 2n ** 70n, -(2n ** 70n)]) {
+    assert.deepEqual(decode(encode(nestAround(leaf, 127))), nestAround(leaf, 127));
+    for (const options of [undefined, { deterministic: true }]) {
+      assert.throws(() => encode(nestAround(leaf, 128), options), error('depth-limit'));
+      assert.throws(() => encodedSize(nestAround(leaf, 128), options), error('depth-limit'));
+    }
+    assert.throws(() => encodeInto(nestAround(leaf, 128), new Uint8Array(512)), error('depth-limit'));
+    assert.throws(() => encode(new Map([['key', nestAround(leaf, 127)]])), error('depth-limit'));
+  }
+  // A 64-bit bigint is a plain integer: no tag, so no level.
+  assert.deepEqual(decode(encode(nestAround(2n ** 63n, 128))), nestAround(2n ** 63n, 128));
+});

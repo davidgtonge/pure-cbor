@@ -24,6 +24,11 @@ function magnitudeBytes(magnitude: bigint): Uint8Array {
   return bytes;
 }
 
+/** Beyond the 64-bit argument range: written as a tag 2 or 3 bignum. */
+export function isBignum(value: bigint): boolean {
+  return argumentOf(value) >= TWO_POW_64;
+}
+
 export function size(value: bigint): number {
   const argument = argumentOf(value);
   if (argument <= MAX_SAFE) return argumentSize(Number(argument));
