@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.1
+
+Fixes:
+
+- **Nested map keys decoded in quadratic time.** Checking for duplicate keys described every object key from scratch, so maps nested as keys of maps (allowed by the default `mapKeys: 'any'`) were described again at every level: a 1 MiB message took 11 seconds to decode and a 4 MiB one 46 seconds, with `'reject'` and `'last-wins'` alike. Every key is now interned once per decode and containers are described by their children's identities, so the check is linear: those messages decode in 3 and 10 ms. `STRICT_DECODE` was not affected.
+- **Encoding a `Map` with keys that are equal CBOR values** (`1` and `1n`, two equal byte strings, arrays, maps, dates or tags) wrote duplicate keys, invalid CBOR that `decode()` then rejected. It is now a `duplicate-key` error in every mode, as it already was with `deterministic: true`. Only maps with a bigint or object key are checked.
+- **Stream errors depended on chunk boundaries** for some malformed items. A length beyond 2^53 was `integer-overflow` when its header arrived in one chunk and `truncated` when split. A malformed header inside an array or map whose remaining items had not arrived yet (`83 ff 01 02`) was `truncated` or `invalid-header` depending on the split. A chunk of the wrong type inside an indefinite-length string was only reported at the end of the stream. The decoder now reports the same error wherever the chunks end; a random test of 20,000 malformed inputs found 1,002 chunk-dependent errors before and none after.
+- **Depth:** the encoder did not count the tags it writes for `Date` (tag 1) and bignums (tags 2 and 3) toward the depth limit, but the decoder did, so 128 nested arrays around a `Date` encoded and then failed to decode. They now count on encode too.
+- **Tag 1 beyond the range of `Date`** (such as 1e300 seconds) decoded to an Invalid Date, even with `STRICT_DECODE`, and encoding it back failed. It is now an `invalid-tag-content` error.
+- **`require('pure-cbor')`** failed with `ERR_PACKAGE_PATH_NOT_EXPORTED`, because `exports` only had an `import` condition. It is now `default`, so CommonJS code can load the package where Node supports `require()` of ES modules (22.12 and later).
+
+Docs: the README and the documentation site describe these fixes, and the site's code excerpts follow the changed source.
+
 ## 1.1.0
 
 Strict decoding, for formats that carry signatures (requested by pure-cose):
