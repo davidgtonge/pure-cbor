@@ -121,3 +121,29 @@ test('a Node Buffer is read as a plain view: results never share its memory', ()
   }
   assert.deepEqual(values, [{ role: 'user' }, { rxle: 'admin' }]);
 });
+
+test('the sequence decoder applies maxDepth while it buffers an item', () => {
+  // Without a depth check, an item spanning chunks buffered up to maxItemBytes
+  // (16 MiB) of nesting, at about 20 bytes of heap per level, before failing.
+  for (const open of [0x9f, 0x81, 0xbf, 0xc6]) {
+    const decoder = createSequenceDecoder();
+    const chunk = new Uint8Array(4096).fill(open);
+    let failure;
+    let pushed = 0;
+    try {
+      // A short first chunk sends the item to the scanner, which buffers it.
+      decoder.push(chunk.subarray(0, 100), () => {});
+      for (pushed = 1; pushed < 64; pushed++) decoder.push(chunk, () => {});
+    } catch (exception) { failure = exception; }
+    assert.ok(error('depth-limit')(failure), `${open.toString(16)}: ${failure}`);
+    assert.equal(failure.offset, 128);
+    assert.equal(pushed, 1);
+  }
+  // Within the limit, deep items still decode across chunks.
+  const deep = hex('9f'.repeat(128) + 'ff'.repeat(128));
+  const decoder = createSequenceDecoder();
+  const values = [];
+  for (let offset = 0; offset < deep.length; offset += 7) decoder.push(deep.subarray(offset, offset + 7), value => values.push(value));
+  decoder.end();
+  assert.equal(values.length, 1);
+});

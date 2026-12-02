@@ -243,7 +243,12 @@ test('malformed input reports the same error code however it is chunked', () => 
     'c000', 'a10102', 'd84c40', 'fb7ff8', '8181818181818181f6',
     '9f9f01', 'bf6161ff', '5f6161ff', '7f61c361bcff', 'c61f', 'f818', '9f01', 'c2a0', 'bf9f01ffff',
     '5bffffffffffffffff', '9b0020000000000000', '81bb0020000000000000',
-    '83ff0102', '8301ff02', 'a2ff000000', '8301fc02', '83015f00', '82017f6161600000', '825f5f00ffff00'];
+    '83ff0102', '8301ff02', 'a2ff000000', '8301fc02', '83015f00', '82017f6161600000', '825f5f00ffff00',
+    // Too deep (maxDepth 4), complete or not: depth-limit before the rest arrives.
+    '9f9f9f9f9f9f', '8181818181', '818181819a00000002', '81818181b9000a', '81818181c600', '81818181d9d9f700',
+    '8181818180', '81818181a0', '8181818181' + '00',
+    // Typed-array tags read their byte string directly, uncounted.
+    '81818181d8404101', '81818181d840d8404101', 'd8409f', 'd8405f4101ff', 'd840', '81818181d8455f'];
   const prefix = encode({ ok: [1, 'x'] });
   for (const malformed of cases) {
     const bytes = concat([prefix, hex(malformed)]);

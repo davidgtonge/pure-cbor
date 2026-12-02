@@ -4,7 +4,7 @@ import * as NumberCodec from './number.js';
 import * as StringCodec from './string.js';
 import * as Simple from './simple.js';
 import { fail } from './error.js';
-import { enterContainer, leaveContainer } from './state.js';
+import { checkDepth, enterContainer, leaveContainer } from './state.js';
 import type { DecodeState, ReadValue } from './state.js';
 import { roomFor } from './writer.js';
 import type { MeasureValue, Writer, WriteValue } from './writer.js';
@@ -58,6 +58,7 @@ export function read(state: DecodeState, additionalInfo: number, readValue: Read
   const length = readArgumentValue(bytes, state.position, additionalInfo);
   let position = argumentEnd(state.position, additionalInfo);
   if (length > state.maxArrayLength) fail('array-limit', headerOffset, 'Array exceeds maxArrayLength');
+  checkDepth(state, headerOffset);
   // Each element requires at least one byte, even for empty text.
   readable(bytes, position, length);
   enterContainer(state, length, headerOffset);

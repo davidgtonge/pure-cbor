@@ -5,6 +5,8 @@ import { encode } from './allocation.js';
 import { CborError, fail } from './error.js';
 import { containerLimits } from './state.js';
 import type { ContainerLimits } from './state.js';
+import * as Tag from './tag.js';
+import * as TypedArrayCodec from './typed-array.js';
 import { createWriter, profileOf } from './writer.js';
 import type { Writer } from './writer.js';
 import type { DecodeOptions, EncodeOptions, Value } from './types.js';
@@ -52,18 +54,20 @@ function atStreamOffset(error: unknown, base: number): unknown {
 
 /** Resumable boundary scan of one item starting at `start` in `bytes`, of
  * which `[start, end)` is available. Walks headers only, skipping payloads by
- * their declared length: no decoding, no allocation, no recursion.
+ * their declared length: no decoding, no recursion, and one stack entry per
+ * open container, so at most maxDepth of them.
  * `position` may run past `end` while a payload is still arriving. */
 interface ScanState {
   position: number;
-  /** Items still to be seen at the innermost definite level: an array adds its
-   * length, a map twice its entry count, a tag one. */
-  itemsPending: number;
-  /** For each open indefinite-length item, the itemsPending to restore at its break. */
-  readonly openIndefinite: number[];
-  /** For each open indefinite-length item, its major type: chunks of a string
-   * must be definite strings of the same type. */
-  readonly openKinds: number[];
+  /** Open levels, innermost last, starting with the item itself (a level
+   * expecting one item). A definite array, map or tag holds the items it still
+   * expects, not counting one being read; an indefinite-length item holds
+   * -1 - its major type. Arrays, maps and tags count toward maxDepth, as in
+   * the decoder, so the decoder's depth at such a header is open.length - 1. */
+  readonly open: number[];
+  /** Bytes still needed at the least: one for every expected item, and one for
+   * every open indefinite-length item's break. */
+  pending: number;
   /** After a deferred fault (see deferToDecoder): bytes of padding the decoder
    * needs past the item's end. 0 for a complete item. */
   lookahead: number;
@@ -71,74 +75,82 @@ interface ScanState {
 
 function resetScan(scan: ScanState, position: number): void {
   scan.position = position;
-  scan.itemsPending = 1;
-  scan.openIndefinite.length = 0;
-  scan.openKinds.length = 0;
+  scan.open.length = 0;
+  scan.open.push(1);
+  scan.pending = 1;
   scan.lookahead = 0;
 }
 
-/** A malformed header: end the item just after it (`headerEnd`, including any
- * argument bytes the decoder reads to find the fault), so the decoder reads up
- * to this point and reports the error itself. Before reading a container's
- * items, the decoder checks its declared length against the bytes left, so it
- * is given padding past the end: a byte for every item still pending, which
- * the rest of the stream would have to hold. The error is then the same
- * wherever chunk boundaries fall, and however much of the stream has arrived. */
+/** A malformed header, or a container too deep: end the item just after it
+ * (`headerEnd`, including any argument bytes the decoder reads to find the
+ * fault), so the decoder reads up to this point and reports the error itself.
+ * Before reading a container's items, the decoder checks its declared length
+ * against the bytes left, so it is given padding past the end: a byte for
+ * every item still pending, which the rest of the stream would have to hold.
+ * The error is then the same wherever chunk boundaries fall, and however much
+ * of the stream has arrived. */
 function deferToDecoder(scan: ScanState, headerEnd: number): number {
-  let pending = scan.itemsPending + scan.openIndefinite.length;
-  for (const saved of scan.openIndefinite) pending += saved;
-  scan.lookahead = pending;
+  scan.lookahead = scan.pending;
   scan.position = headerEnd;
-  scan.itemsPending = 0;
-  scan.openIndefinite.length = 0;
-  scan.openKinds.length = 0;
+  scan.open.length = 0;
+  scan.pending = 0;
   return 0;
 }
 
 /** Bytes still needed before the scan can continue, or 0 when the item is
  * complete (its end is then scan.position). Error offsets are relative to `start`. */
-function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState, maxItemBytes: number, limits: ContainerLimits): number {
-  while (scan.itemsPending > 0 || scan.openIndefinite.length > 0) {
+function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState, maxItemBytes: number, limits: ContainerLimits, options: DecodeOptions): number {
+  const open = scan.open;
+  for (;;) {
+    // A definite level whose items have all been read is complete; so is the
+    // item, once no level is open.
+    let innermost = open[open.length - 1];
+    while (innermost === 0) {
+      open.pop();
+      innermost = open[open.length - 1];
+    }
+    if (open.length === 0) break;
     if (scan.position >= end) return scan.position - end + 1;
     const headerOffset = scan.position;
     const token = bytes[headerOffset];
     const additionalInfo = token & 31;
     const majorType = token >>> 5;
     // Directly inside an open indefinite-length item: its children are not counted.
-    const atIndefiniteLevel = scan.itemsPending === 0;
+    const atIndefiniteLevel = innermost < 0;
     if (token === Token.Break) {
       if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset + 1);
-      scan.itemsPending = scan.openIndefinite.pop()!;
-      scan.openKinds.pop();
+      open.pop();
+      scan.pending--;
       scan.position = headerOffset + 1;
       continue;
     }
     // Directly inside an indefinite-length string: only definite strings of its type.
-    const openKind = scan.openKinds[scan.openKinds.length - 1];
+    const openKind = -1 - innermost;
     if (atIndefiniteLevel && openKind <= Major.Text && (majorType !== openKind || additionalInfo === Info.Indefinite)) {
       return deferToDecoder(scan, headerOffset + 1);
     }
+    // The decoder rejects an array, map or tag this deep, from its header
+    // (after the checks before it, which the scan makes in the same order).
+    const atDepthLimit = open.length > limits.maxDepth;
+    let declared = 0; // items of a container opened here
     if (additionalInfo === Info.Indefinite) {
       if (majorType < Major.Bytes || majorType > Major.Map) return deferToDecoder(scan, headerOffset + 1);
-      if (!atIndefiniteLevel) scan.itemsPending--;
-      scan.openIndefinite.push(scan.itemsPending);
-      scan.openKinds.push(majorType);
-      scan.itemsPending = 0;
+      if (majorType >= Major.Array && atDepthLimit) return deferToDecoder(scan, headerOffset + 1);
       scan.position = headerOffset + 1;
     } else {
       if (additionalInfo > Info.EightBytes) return deferToDecoder(scan, headerOffset + 1); // reserved
       const headerSize = additionalInfo < 24 ? 1 : 1 + (1 << (additionalInfo - 24));
-      if (headerOffset + headerSize > end) return headerOffset + headerSize - end;
+      const headerEnd = headerOffset + headerSize;
+      if (headerEnd > end) return headerEnd - end;
       // Integers, simple values and floats are complete with their header;
       // their values are validated by the decoder, not here.
       const carriesLength = majorType > Major.Negative && majorType < Major.Simple;
       if (carriesLength && additionalInfo === Info.EightBytes && readUint32(bytes, headerOffset + 1) > 0x1fffff) {
         // A length beyond 2^53. The decoder reads all 8 argument bytes to
         // report integer-overflow, so they belong to the item.
-        return deferToDecoder(scan, headerOffset + headerSize);
+        return deferToDecoder(scan, headerEnd);
       }
-      scan.position = headerOffset + headerSize;
-      if (!atIndefiniteLevel) scan.itemsPending--;
+      scan.position = headerEnd;
       if (carriesLength) {
         const argument = readArgumentValue(bytes, headerOffset + 1, additionalInfo);
         if (majorType === Major.Bytes || majorType === Major.Text) {
@@ -147,17 +159,41 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
           // Same limit checks, in the same order, as the decoder: the error does
           // not depend on where chunk boundaries fall.
           if (argument > limits.maxArrayLength) fail('array-limit', headerOffset - start, 'Array exceeds maxArrayLength');
-          scan.itemsPending += argument;
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          declared = argument;
         } else if (majorType === Major.Map) {
           if (argument > limits.maxMapEntries) fail('map-limit', headerOffset - start, 'Map exceeds maxMapEntries');
-          scan.itemsPending += 2 * argument;
-        } else { // Major.Tag
-          scan.itemsPending += 1; // its content
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          declared = 2 * argument;
+        } else if (TypedArrayCodec.isTypedArrayTag(argument) && Tag.handlingOf(options, argument) === undefined) {
+          // The decoder reads a typed-array tag's content itself: a definite
+          // byte string, nothing counted toward maxDepth. Scan on from that
+          // string, which stands in the tag's place.
+          if (headerEnd >= end) {
+            scan.position = headerOffset; // resume at the tag, to check its content
+            return headerEnd - end + 1;
+          }
+          const content = bytes[headerEnd];
+          if (content >>> 5 !== Major.Bytes || (content & 31) === Info.Indefinite) return deferToDecoder(scan, headerEnd + 1);
+          continue;
+        } else { // any other tag
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          declared = 1; // its content
         }
       }
     }
-    // Every pending item, and every open item's break, needs at least one more byte.
-    if (scan.position - start + scan.itemsPending + scan.openIndefinite.length > maxItemBytes) {
+    if (!atIndefiniteLevel) {
+      open[open.length - 1] = innermost - 1;
+      scan.pending--;
+    }
+    if (additionalInfo === Info.Indefinite) {
+      open.push(-1 - majorType);
+      scan.pending++; // its break
+    } else if (declared > 0) {
+      open.push(declared);
+      scan.pending += declared;
+    }
+    if (scan.position - start + scan.pending > maxItemBytes) {
       fail('item-limit', 0, 'Item exceeds maxItemBytes');
     }
   }
@@ -180,7 +216,7 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
   let assembly: Uint8Array | undefined;
   let filled = 0;
   let itemOffset = 0;                // stream offset where the spanning item starts
-  const scan: ScanState = { position: 0, itemsPending: 0, openIndefinite: [], openKinds: [], lookahead: 0 };
+  const scan: ScanState = { position: 0, open: [], pending: 0, lookahead: 0 };
 
   /** Decode the item the scan just completed, bytes[start, scan.position). A
    * fault the scanner deferred is read from a copy with the padding it asked
@@ -223,7 +259,7 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
       let needed: number;
       let value: Value | undefined;
       try {
-        needed = scanItem(assembly!, 0, filled, scan, maxItemBytes, limits);
+        needed = scanItem(assembly!, 0, filled, scan, maxItemBytes, limits, options);
         if (needed === 0) value = decodeScanned(assembly!, 0);
       } catch (error) {
         throw atStreamOffset(error, itemOffset);
@@ -252,7 +288,7 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
         resetScan(scan, offset);
         let needed: number;
         try {
-          needed = scanItem(chunk, offset, chunk.length, scan, maxItemBytes, limits);
+          needed = scanItem(chunk, offset, chunk.length, scan, maxItemBytes, limits, options);
           if (needed === 0 && scan.lookahead > 0) decodeScanned(chunk, offset); // a fault: throws
         } catch (error) {
           throw atStreamOffset(error, streamOffset + offset);

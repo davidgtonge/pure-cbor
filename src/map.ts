@@ -8,7 +8,7 @@ import * as KeyCache from './keys.js';
 import { createKeyIdentities, identityOf } from './key-identity.js';
 import type { KeyIdentities } from './key-identity.js';
 import { fail } from './error.js';
-import { enterContainer, leaveContainer } from './state.js';
+import { checkDepth, enterContainer, leaveContainer } from './state.js';
 import type { DecodeState, ReadValue } from './state.js';
 import { createWriter, ensure, roomFor } from './writer.js';
 import type { MeasureValue, Writer, WriteValue } from './writer.js';
@@ -399,6 +399,7 @@ export function read(state: DecodeState, additionalInfo: number, readValue: Read
     entryCount = readArgumentValue(bytes, state.position, additionalInfo);
     state.position = argumentEnd(state.position, additionalInfo);
     if (entryCount > state.maxMapEntries) fail('map-limit', headerOffset, 'Map exceeds maxMapEntries');
+    checkDepth(state, headerOffset);
     // Each entry is at least a key byte and a value byte.
     readable(bytes, state.position, 2 * entryCount);
     enterContainer(state, 2 * entryCount, headerOffset);

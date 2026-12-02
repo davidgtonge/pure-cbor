@@ -97,10 +97,17 @@ export function createState(bytes: Uint8Array, position: number, options: Decode
   };
 }
 
+/** A container whose initial byte is at headerOffset can't open this deep.
+ * Definite arrays and maps check this from their header, with their length
+ * limit, before checking their items against the bytes left. */
+export function checkDepth(state: DecodeState, headerOffset: number): void {
+  if (state.depth >= state.maxDepth) fail('depth-limit', headerOffset, 'Nesting exceeds maxDepth');
+}
+
 /** Enter a container whose initial byte is at headerOffset and which declares
  * itemCount nested items. */
 export function enterContainer(state: DecodeState, itemCount: number, headerOffset: number): void {
-  if (state.depth >= state.maxDepth) fail('depth-limit', headerOffset, 'Nesting exceeds maxDepth');
+  checkDepth(state, headerOffset);
   if (itemCount > state.itemBudget) fail('truncated', headerOffset, 'Declared items exceed the remaining input');
   state.depth++;
   state.itemBudget -= itemCount;
