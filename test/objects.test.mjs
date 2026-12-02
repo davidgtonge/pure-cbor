@@ -141,6 +141,17 @@ test('depth limit: decode, encode and cycles', () => {
   assert.throws(() => encodeInto(list, new Uint8Array(64)), error('depth-limit'));
   // Hostile depth never escapes as a RangeError.
   assert.equal(tryDecode(new Uint8Array(100000).fill(0x81)).error.code, 'depth-limit');
+  // Nor with a raised maxDepth: it is capped at 512, which keeps the deepest
+  // shapes (maps in map keys and values) within the stack.
+  const maps = n => hex('a100'.repeat(n) + '00');
+  const mapKeys = n => hex('a1'.repeat(n) + '00' + '00'.repeat(n));
+  for (const make of [maps, mapKeys]) {
+    assert.ok(decode(make(512), { maxDepth: 1e6 }) instanceof Object);
+    for (const maxDepth of [513, 1e6, Number.MAX_SAFE_INTEGER]) {
+      assert.throws(() => decode(make(513), { maxDepth }), error('depth-limit'));
+      assert.equal(tryDecode(make(5000), { maxDepth }).error.code, 'depth-limit');
+    }
+  }
 });
 
 test('map and allocation limits are checked before allocating', () => {

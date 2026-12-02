@@ -6,6 +6,13 @@ import type { DecodeOptions, Value } from './types.js';
 const DEFAULT_MAX_ARRAY_LENGTH = 1_000_000;
 const DEFAULT_MAX_MAP_ENTRIES = 1_000_000;
 const DEFAULT_MAX_DEPTH = 128;
+/** The highest maxDepth honoured; larger values are capped to it. Decoding
+ * recurses once or twice per level, and maps nested in map keys and values
+ * use the most stack: about 600 KB at this depth, from fresh (unoptimized)
+ * code, against Node's default of 984 KB. They overflowed it at about 800
+ * levels, so a larger maxDepth would only trade depth-limit for a native
+ * stack overflow, which tryDecode can't catch. */
+const MAX_DEPTH = 512;
 
 /** Explicit state for decoding one container tree. Created per decode call
  * (only when the value is an array or map) and passed down; nothing is
@@ -67,7 +74,7 @@ export function containerLimits(options: DecodeOptions | undefined, offset: numb
       validLimit(options?.maxArrayLength, DEFAULT_MAX_ARRAY_LENGTH, 'array-limit', 'maxArrayLength', offset),
       0xffffffff),
     maxMapEntries: validLimit(options?.maxMapEntries, DEFAULT_MAX_MAP_ENTRIES, 'map-limit', 'maxMapEntries', offset),
-    maxDepth: validLimit(options?.maxDepth, DEFAULT_MAX_DEPTH, 'depth-limit', 'maxDepth', offset),
+    maxDepth: Math.min(validLimit(options?.maxDepth, DEFAULT_MAX_DEPTH, 'depth-limit', 'maxDepth', offset), MAX_DEPTH),
   };
 }
 
