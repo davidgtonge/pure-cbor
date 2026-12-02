@@ -47,13 +47,26 @@ function dateFromText(content: Value, offset: number): Date {
   return new Date(milliseconds);
 }
 
+/** Whole milliseconds for epoch seconds. A Date is written as milliseconds /
+ * 1000, and multiplying back can land a millisecond off: for about 1 in 50
+ * times just under 2^52 ms (4.4e15 to 4.5e15, around the year 141,000). Within
+ * Date's range that division is exact enough to tell neighbouring
+ * milliseconds apart, so the one of the rounded value and its neighbours that
+ * divides back to the content is the Date that was written. Content no
+ * millisecond divides back to is rounded. */
+function millisecondsOf(seconds: number): number {
+  const rounded = Math.round(seconds * 1000);
+  if (rounded / 1000 === seconds) return rounded;
+  if ((rounded - 1) / 1000 === seconds) return rounded - 1;
+  if ((rounded + 1) / 1000 === seconds) return rounded + 1;
+  return rounded;
+}
+
 function dateFromEpoch(content: Value, offset: number): Date {
   if (typeof content !== 'number' || !Number.isFinite(content)) {
     fail('invalid-tag-content', offset, 'Tag 1 content must be a finite number');
   }
-  // Date holds whole milliseconds; rounding undoes float error from the
-  // seconds conversion (so encode -> decode returns the same Date).
-  const date = new Date(Math.round(content * 1000));
+  const date = new Date(millisecondsOf(content));
   // Beyond ±8.64e15 ms (about ±275,000 years) a Date is invalid, which would
   // hide the value, and encoding it back fails.
   if (Number.isNaN(date.getTime())) fail('invalid-tag-content', offset, 'Tag 1 content is outside the range of Date');

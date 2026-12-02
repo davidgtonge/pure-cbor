@@ -80,6 +80,19 @@ test('dates: tag 1 on encode; tags 0 and 1 on decode', () => {
     assert.throws(() => decode(hex(wire)), error('invalid-tag-content'), wire);
   }
   for (const limit of [8.64e15, -8.64e15]) assert.equal(decode(encode(new Date(limit))).getTime(), limit);
+  // Every Date round-trips exactly, including far from 1970, where seconds *
+  // 1000 can land a millisecond off.
+  let seed = 7;
+  const random = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 2 ** 32; };
+  for (let index = 0; index < 20_000; index++) {
+    const milliseconds = Math.round((random() * 2 - 1) * 8.64e15);
+    for (const options of [undefined, { floats: 'shortest' }]) {
+      assert.equal(decode(encode(new Date(milliseconds), options)).getTime(), milliseconds);
+    }
+  }
+  assert.equal(decode(encode(new Date(4434869620090112))).getTime(), 4434869620090112);
+  // Content no millisecond divides back to is rounded.
+  assert.equal(decode(encode(tagged(1, 1.00025))).getTime(), 1000);
 });
 
 test('tags: Tagged pass-through, custom decoders, self-description, limits', () => {
