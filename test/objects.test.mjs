@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   binary, encode, decode, encodeInto, read, encodedSize, maxEncodedSize,
-  createSlabEncoder, tryDecode, CborError,
+  createSlabEncoder, createSequenceEncoder, tryDecode, tagged, CborError,
 } from '../dist/index.js';
 
 process.env.CBOR_NATIVE_ACCELERATION_DISABLED = 'true';
@@ -275,5 +275,31 @@ test('a polluted Object.prototype never leaks keys into encoded objects', () => 
     assert.equal(encodedSize(value), encode(value).length);
   } finally {
     delete Object.prototype.polluted;
+  }
+});
+
+test('encoding a Map whose keys are equal CBOR values is a duplicate-key error', () => {
+  const duplicates = [
+    [1, 1n], [-5, -5n], [new Uint8Array([1, 2]), new Uint8Array([1, 2])], [[1], [1]], [[1], [1n]],
+    [new Date(1500), new Date(1500)], [{ a: 1, b: 2 }, { b: 2, a: 1 }], [{ a: undefined }, {}],
+    [new Map([[1, 'x']]), new Map([[1, 'x']])], [new Map([['a', 1]]), { a: 1 }], [tagged(5, 1), tagged(5, 1n)],
+  ];
+  for (const [first, second] of duplicates) {
+    const map = new Map([[first, 'a'], [second, 'b']]);
+    for (const options of [undefined, { floats: 'shortest' }, { deterministic: true }]) {
+      assert.throws(() => encode(map, options), error('duplicate-key'), `${String(first)} ${JSON.stringify(options)}`);
+    }
+    assert.throws(() => encodeInto(map, new Uint8Array(64)), error('duplicate-key'));
+    assert.throws(() => createSequenceEncoder({ chunkBytes: 16 }).push(map, () => {}), error('duplicate-key'));
+    // Nested, the inner map is caught.
+    assert.throws(() => encode({ inner: [map] }), error('duplicate-key'));
+  }
+  // Keys that a Map and CBOR both tell apart encode and decode to the same keys.
+  const distinct = new Map([
+    [1, 'a'], ['1', 'b'], [1.5, 'c'], [2 ** 60, 'float'], [2n ** 60n, 'integer'], [2n ** 70n, 'bignum'],
+    [new Uint8Array([1]), 'e'], [new Uint8Array([2]), 'f'], [[1], 'g'], [[2], 'h'], [{ a: 1 }, 'i'], [{ a: 2 }, 'j'],
+  ]);
+  for (const options of [undefined, { floats: 'shortest' }, { deterministic: true }]) {
+    assert.equal(decode(encode(distinct, options)).size, distinct.size);
   }
 });

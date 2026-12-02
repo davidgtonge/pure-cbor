@@ -128,9 +128,14 @@ function optionsWriter(profile: EncodeProfile): WriteValue {
       writer.position = writeArgument(writer.bytes, writer.position, MajorBits.Array, value.length);
       for (let index = 0; index < value.length; index++) writeWithOptions(writer, value[index], nestedDepth(depth));
     } else if (MapCodec.isPlainObject(value) || value instanceof Map) {
+      const headerOffset = writer.position;
       const entries = value instanceof Map ? [...value] : MapCodec.objectEntries(value);
       const writeEntries = sortKeys ? MapCodec.writeSortedEntries : MapCodec.writeEntries;
       writeEntries(writer, entries, nestedDepth(depth), writeWithOptions);
+      // Sorted entries compare encoded keys already; equal values encode alike there.
+      if (!sortKeys && value instanceof Map && entries.some(([key]) => MapCodec.isComparableKey(key))) {
+        MapCodec.checkKeys(value, headerOffset);
+      }
     } else if (value instanceof Date) {
       writeDate(writer, value, shortestFloats);
     } else if (Tag.isTagged(value)) {

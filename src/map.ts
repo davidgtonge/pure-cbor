@@ -136,14 +136,41 @@ export function measureMap(map: ReadonlyMap<Value, Value>, upper: boolean, depth
 /** Any key types, in insertion order; undefined values are written (f7).
  * A local cursor with inline paths for the common COSE shapes (integer and
  * short text keys, byte-string and scalar values); anything else goes through
- * the dispatcher. */
+ * the dispatcher. Keys that are equal CBOR values are an error (see checkKeys). */
 export function writeMap(writer: Writer, map: ReadonlyMap<Value, Value>, depth: number, writeValue: WriteValue): void {
-  let position = writeArgument(roomFor(writer, writer.position, 9), writer.position, MajorBits.Map, map.size);
+  const headerOffset = writer.position;
+  let position = writeArgument(roomFor(writer, headerOffset, 9), headerOffset, MajorBits.Map, map.size);
+  let compareKeys = false;
   for (const [key, value] of map) {
+    if (isComparableKey(key)) compareKeys = true;
     position = writeMapItem(writer, position, key, depth, writeValue);
     position = writeMapItem(writer, position, value, depth, writeValue);
   }
   writer.position = position;
+  if (compareKeys) checkKeys(map, headerOffset);
+}
+
+/** A key a Map can tell apart from another key that CBOR can't: a bigint (1n
+ * and 1 are one CBOR integer) or an object (Map compares those by identity). */
+export const isComparableKey = (key: Value): boolean => (typeof key === 'object' ? key !== null : typeof key === 'bigint');
+
+/** A Map's keys are distinct JS values, but some may be equal CBOR values:
+ * 1 and 1n, or two equal byte strings, arrays, maps, dates or tags. Written,
+ * they are duplicate keys, which is invalid CBOR (and which decoding
+ * rejects). Text keys can't collide, so they are skipped. Callers run this
+ * only for maps with a comparable key, after writing the entries: the keys
+ * are then known to be acyclic and within the depth limit. (So, like other
+ * errors after sizing, it can leave caller memory partly written.) */
+export function checkKeys(map: ReadonlyMap<Value, Value>, headerOffset: number): void {
+  const identities = createKeyIdentities(true);
+  const seen = new Set<number>();
+  let compared = 0;
+  for (const key of map.keys()) {
+    if (typeof key === 'string') continue;
+    seen.add(identityOf(identities, key));
+    compared++;
+  }
+  if (seen.size !== compared) fail('duplicate-key', headerOffset, 'Duplicate map key');
 }
 
 function writeMapItem(writer: Writer, position: number, item: Value, depth: number, writeValue: WriteValue): number {
