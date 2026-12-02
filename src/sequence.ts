@@ -288,12 +288,12 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
       if (failure !== undefined) throw failure;
       if (ended) throw new TypeError('push() after end()');
       if (busy) throw new TypeError('push() called from inside onValue');
-      binary(chunk); // validates the chunk type
+      const bytes = binary(chunk).bytes; // validates the chunk type; a plain view of a Buffer
       busy = true;
       try {
-        const start = assembly !== undefined ? continueSpanning(chunk, onValue) : 0;
-        if (assembly === undefined) decodeInChunk(chunk, start, onValue);
-        streamOffset += chunk.length;
+        const start = assembly !== undefined ? continueSpanning(bytes, onValue) : 0;
+        if (assembly === undefined) decodeInChunk(bytes, start, onValue);
+        streamOffset += bytes.length;
       } catch (error) {
         failure = error;
         throw error;

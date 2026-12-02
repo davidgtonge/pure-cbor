@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decode, CborError } from '../dist/index.js';
+import { decode, encode, createSequenceDecoder, CborError, STRICT_DECODE } from '../dist/index.js';
 
 const hex = string => Uint8Array.from(Buffer.from(string, 'hex'));
 const error = code => exception => exception instanceof CborError && exception.code === code;
@@ -83,4 +83,41 @@ test('object keys are compared as CBOR values at any depth', () => {
   for (const wire of ['a2 8101 00 81f93e00 00', 'a2 a16161f7 00 a0 00', 'a2 81a1616101 00 81a1616102 00']) {
     assert.equal(decode(hex(wire.replace(/ /g, ''))).size, 2, wire);
   }
+});
+
+test('a Node Buffer is read as a plain view: results never share its memory', () => {
+  // Buffer.prototype.slice returns a view, not a copy. Reading through it, a
+  // reused receive buffer changed decoded byte strings and the cached map keys.
+  const receive = Buffer.alloc(64);
+  const decodeReceived = (wire, options) => {
+    receive.fill(0);
+    const length = receive.write(wire, 'hex');
+    return decode(receive.subarray(0, length), options);
+  };
+  for (const options of [undefined, STRICT_DECODE]) {
+    const role = options === undefined ? 'role' : new Map([['role', 'user']]);
+    assert.deepEqual(decodeReceived('a164726f6c656475736572', options), options === undefined ? { role: 'user' } : role);
+    // 'rxle' takes the cache slot of 'role' (same length, first, middle and last byte).
+    const next = decodeReceived('a16472786c656561646d696e', options);
+    assert.deepEqual(options === undefined ? Object.keys(next) : [...next.keys()], ['rxle']);
+  }
+  // Byte strings are copies, of every size, in 'copy' and 'copy-separate' modes.
+  for (const binaryOwnership of [undefined, 'copy', 'copy-separate']) {
+    for (const size of [4, 64, 65, 300]) {
+      const input = Buffer.from(encode([new Uint8Array(size).fill(7)]));
+      const [bytes] = decode(input, binaryOwnership && { binaryOwnership });
+      input.fill(0);
+      assert.equal(Object.getPrototypeOf(bytes), Uint8Array.prototype);
+      assert.ok(bytes.every(byte => byte === 7), `${binaryOwnership} ${size}`);
+    }
+  }
+  // The same through the sequence decoder, chunk by chunk.
+  const decoder = createSequenceDecoder();
+  const values = [];
+  const chunk = Buffer.alloc(16);
+  for (const wire of ['a164726f6c65', '6475736572', 'a16472786c65', '65', '61646d696e']) {
+    chunk.fill(0);
+    decoder.push(chunk.subarray(0, chunk.write(wire, 'hex')), value => values.push(value));
+  }
+  assert.deepEqual(values, [{ role: 'user' }, { rxle: 'admin' }]);
 });
