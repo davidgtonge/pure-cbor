@@ -137,12 +137,15 @@ function optionsWriter(profile: EncodeProfile): WriteValue {
       for (let index = 0; index < value.length; index++) writeWithOptions(writer, value[index], nestedDepth(depth));
     } else if (MapCodec.isPlainObject(value) || value instanceof Map) {
       const headerOffset = writer.position;
+      const loneSurrogatesBefore = StringCodec.loneSurrogates;
       const entries = value instanceof Map ? [...value] : MapCodec.objectEntries(value);
       const writeEntries = sortKeys ? MapCodec.writeSortedEntries : MapCodec.writeEntries;
       writeEntries(writer, entries, nestedDepth(depth), writeWithOptions);
-      // Sorted entries compare encoded keys already; equal values encode alike there.
-      if (!sortKeys && value instanceof Map && entries.some(([key]) => MapCodec.isComparableKey(key))) {
-        MapCodec.checkKeys(value, headerOffset);
+      // Sorted entries compare encoded keys already, but a bignum tag and the
+      // integer it stands for encode differently.
+      if ((value instanceof Map && entries.some(([key]) => MapCodec.isComparableKey(key)))
+        || StringCodec.loneSurrogates !== loneSurrogatesBefore) {
+        MapCodec.checkKeys(entries.map(([key]) => key), headerOffset);
       }
     } else if (value instanceof Date) {
       writeDate(writer, value, shortestFloats, depth);

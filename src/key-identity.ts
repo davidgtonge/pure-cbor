@@ -1,6 +1,9 @@
 import { arrayKind } from './binary.js';
 import * as Tag from './tag.js';
 import * as Simple from './simple.js';
+import * as Bignum from './bignum.js';
+import * as StringCodec from './string.js';
+import * as TypedArrayCodec from './typed-array.js';
 import type { TypedArray, Value } from './types.js';
 
 // Map keys compared as CBOR values. A JS Map tells primitive keys apart by
@@ -9,6 +12,11 @@ import type { TypedArray, Value } from './types.js';
 // two keys get the same identity exactly when they are equal CBOR values:
 // integers equal whether number or bigint, maps and objects equal whatever
 // their entry order.
+//
+// Encoding compares keys as the CBOR they are written as, so a Map is rejected
+// exactly when its output would hold one key twice: a Date and tagged(1, its
+// seconds) are one tag-1 item, and strings that differ only in lone
+// surrogates are one text string (each written as U+FFFD).
 //
 // Every value is interned to a small integer, and a container's identity is
 // built from its children's integers, never from their full descriptions.
@@ -23,15 +31,19 @@ export interface KeyIdentities {
    * leaf's content, or a container's children as identities. */
   readonly ids: Map<string, number>;
   readonly ofObject: WeakMap<object, number>;
-  /** Encoding omits plain-object properties whose value is undefined, so they
-   * don't count; a decoded object can hold undefined (f7) as a value. */
-  readonly omitUndefinedProperties: boolean;
+  /** Keys being encoded, compared as the CBOR they are written as: a string
+   * as its UTF-8 (lone surrogates as U+FFFD), a Date as tag 1 of its seconds,
+   * a typed array as its tag over its bytes, a tag 2 or 3 bignum as the
+   * integer it stands for, and plain-object properties set to undefined
+   * omitted. Decoded keys are compared as the values they decoded to (and a
+   * decoded object can hold undefined, f7, as a value). */
+  readonly encoding: boolean;
 }
 
 /** One per decode, or per encoded map: decoded values don't change during a
  * decode, and encode inputs must be stable during a call. */
-export function createKeyIdentities(omitUndefinedProperties: boolean): KeyIdentities {
-  return { ids: new Map(), ofObject: new WeakMap(), omitUndefinedProperties };
+export function createKeyIdentities(encoding: boolean): KeyIdentities {
+  return { ids: new Map(), ofObject: new WeakMap(), encoding };
 }
 
 function intern(identities: KeyIdentities, description: string): number {
@@ -47,7 +59,7 @@ function intern(identities: KeyIdentities, description: string): number {
  * content needs no delimiter: it runs to the end of the description. */
 export function identityOf(identities: KeyIdentities, value: Value): number {
   switch (typeof value) {
-    case 'string': return intern(identities, 's' + value);
+    case 'string': return intern(identities, 's' + (identities.encoding ? StringCodec.toWellFormed(value) : value));
     case 'bigint': return intern(identities, 'i' + value.toString(16));
     case 'number':
       return intern(identities, Number.isSafeInteger(value) && !Object.is(value, -0)
@@ -69,7 +81,10 @@ function describeObject(identities: KeyIdentities, value: object): string {
   const kind = arrayKind(value);
   if (kind !== undefined) {
     const array = value as TypedArray;
-    return 'y' + kind + ':' + bytesText(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    const bytes = bytesText(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    return identities.encoding
+      ? 't' + String(TypedArrayCodec.tagOf(array)) + ':' + String(intern(identities, 'b' + bytes))
+      : 'y' + kind + ':' + bytes;
   }
   if (Array.isArray(value)) {
     const items = value as readonly Value[];
@@ -78,12 +93,23 @@ function describeObject(identities: KeyIdentities, value: object): string {
     for (let index = 0; index < items.length; index++) description += identityOf(identities, items[index]) + ',';
     return description;
   }
-  if (value instanceof Date) return 'd' + String(value.getTime());
+  if (value instanceof Date) {
+    return identities.encoding
+      ? 't1:' + String(identityOf(identities, Tag.epochSeconds(value)))
+      : 'd' + String(value.getTime());
+  }
   if (value instanceof Map) return entriesDescription(identities, value, false);
-  if (Tag.isTagged(value)) return 't' + String(value.tag) + ':' + String(identityOf(identities, value.value));
+  if (Tag.isTagged(value)) {
+    const { tag, value: content } = value;
+    if (identities.encoding && (tag === Tag.POSITIVE_BIGNUM || tag === Tag.NEGATIVE_BIGNUM) && content instanceof Uint8Array) {
+      // A bignum is the integer it stands for (RFC 8949 §3.4.3).
+      return 'i' + Bignum.fromBignum(content, tag === Tag.NEGATIVE_BIGNUM, 0).toString(16);
+    }
+    return 't' + String(tag) + ':' + String(identityOf(identities, content));
+  }
   if (Simple.isSimpleValue(value)) return 'x' + String(value.simple);
   // Plain objects, and any object a custom tag decoder returned.
-  return entriesDescription(identities, Object.entries(value), identities.omitUndefinedProperties);
+  return entriesDescription(identities, Object.entries(value), identities.encoding);
 }
 
 /** A map's entries as an unordered set of key=value identity pairs. */

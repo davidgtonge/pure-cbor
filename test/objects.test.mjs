@@ -6,6 +6,8 @@ import {
   createSlabEncoder, createSequenceEncoder, tryDecode, tagged, CborError,
 } from '../dist/index.js';
 
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 process.env.CBOR_NATIVE_ACCELERATION_DISABLED = 'true';
 let reference;
 try { reference = await import('cbor-x'); }
@@ -284,6 +286,15 @@ test('encoding a Map whose keys are equal CBOR values is a duplicate-key error',
     [1, 1n], [-5, -5n], [new Uint8Array([1, 2]), new Uint8Array([1, 2])], [[1], [1]], [[1], [1n]],
     [new Date(1500), new Date(1500)], [{ a: 1, b: 2 }, { b: 2, a: 1 }], [{ a: undefined }, {}],
     [new Map([[1, 'x']]), new Map([[1, 'x']])], [new Map([['a', 1]]), { a: 1 }], [tagged(5, 1), tagged(5, 1n)],
+    // The same CBOR, written from different JS values: a Date is tag 1 of its
+    // seconds, a typed array its tag over its bytes, a big bigint a bignum.
+    [new Date(1000), tagged(1, 1)], [new Date(1500), tagged(1, 1.5)],
+    [new Uint16Array([1, 2]), tagged(LITTLE_ENDIAN ? 69 : 65, new Uint8Array(new Uint16Array([1, 2]).buffer))],
+    [2n ** 64n, tagged(2, hex('010000000000000000'))], [-(2n ** 64n) - 1n, tagged(3, hex('010000000000000000'))],
+    // A bignum is the integer it stands for (RFC 8949 §3.4.3), however written.
+    [1, tagged(2, hex('01'))], [-1, tagged(3, hex('0000'))], [[2n ** 64n], [tagged(2, hex('00010000000000000000'))]],
+    // Text with lone surrogates: each is written as U+FFFD.
+    ['\uD800', '\uDFFF'], ['\uFFFD', '\uDC00'], [['a\uD800'], ['a\uDBFF']],
   ];
   for (const [first, second] of duplicates) {
     const map = new Map([[first, 'a'], [second, 'b']]);
@@ -302,6 +313,37 @@ test('encoding a Map whose keys are equal CBOR values is a duplicate-key error',
   ]);
   for (const options of [undefined, { floats: 'shortest' }, { deterministic: true }]) {
     assert.equal(decode(encode(distinct, options)).size, distinct.size);
+  }
+  // Different CBOR values that decode to equal JS values are valid CBOR, so
+  // they encode; decoding with default options then rejects them (see README).
+  for (const keys of [[new Uint8Array([1]), tagged(64, new Uint8Array([1]))], [new Date(1000), tagged(0, '1970-01-01T00:00:01Z')]]) {
+    const bytes = encode(new Map(keys.map(key => [key, 0])));
+    assert.throws(() => decode(bytes), error('duplicate-key'));
+    assert.equal(decode(bytes, { tags: { 0: 'tagged', 64: 'tagged' } }).size, 2);
+  }
+});
+
+test('text keys that differ only in lone surrogates are one CBOR key', () => {
+  // Each lone surrogate is written as U+FFFD, so these keys encode alike.
+  const long = 'k'.repeat(30);
+  const veryLong = 'k'.repeat(70); // written by the native encoder
+  const objects = [
+    { '\uD800': 1, '\uDFFF': 2 }, { '\uFFFD': 1, '\uDC00': 2 }, { [`${long}\uD800`]: 1, [`${long}\uDC00`]: 2 },
+    { [`${veryLong}\uD800`]: 1, [`${veryLong}\uDC00`]: 2 }, { outer: [{ 'é\uD800': 1, 'é\uDBFF': 2 }] },
+    new Map([[`${veryLong}\uDBFF`, 1], [`${veryLong}\uFFFD`, 2]]), new Map([[1, 0], ['\uDFFF', 1], ['\uDFFE', 2]]),
+  ];
+  for (const value of objects) {
+    for (const options of [undefined, { floats: 'shortest' }, { deterministic: true }]) {
+      assert.throws(() => encode(value, options), error('duplicate-key'), JSON.stringify(options));
+    }
+    assert.throws(() => encodeInto(value, new Uint8Array(256)), error('duplicate-key'));
+    assert.throws(() => createSequenceEncoder({ chunkBytes: 16 }).push(value, () => {}), error('duplicate-key'));
+  }
+  // One such key is fine, and well-formed keys stay distinct.
+  assert.deepEqual(decode(encode({ '\uD800': 1, a: 2 })), { '\uFFFD': 1, a: 2 });
+  const unicode = { '😀': 1, '\uD83D': 2, 'é': 3, [`${long}é`]: 4, [long]: 5, [`${veryLong}\uD800`]: 6, [veryLong]: 7 };
+  for (const options of [undefined, { floats: 'shortest' }, { deterministic: true }]) {
+    assert.equal(Object.keys(decode(encode(unicode, options))).length, 7);
   }
 });
 

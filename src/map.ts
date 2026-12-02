@@ -63,6 +63,7 @@ export function measureObject(object: ValueObject, upper: boolean, depth: number
 export function writeObject(writer: Writer, object: ValueObject, depth: number, writeValue: WriteValue): void {
   const checkOwn = objectPrototypeHasEnumerableKeys();
   const headerOffset = writer.position;
+  const loneSurrogatesBefore = StringCodec.loneSurrogates;
   roomFor(writer, headerOffset, 1);
   let position = headerOffset + 1;
   let entryCount = 0;
@@ -93,22 +94,26 @@ export function writeObject(writer: Writer, object: ValueObject, depth: number, 
   }
   writeArgument(bytes, headerOffset, MajorBits.Map, entryCount);
   writer.position = position;
+  // Keys with lone surrogates can encode alike (so can values, which merely
+  // cost this check).
+  if (StringCodec.loneSurrogates !== loneSurrogatesBefore) checkKeys(objectEntries(object).map(([key]) => key), headerOffset);
 }
 
 /** Keys are usually short ASCII: write the 1-byte header and the characters
  * directly. Anything else goes through the general text writer. */
 function writeKey(writer: Writer, position: number, key: string): number {
   const length = key.length;
-  if (length >= 24) return StringCodec.write(roomFor(writer, position, StringCodec.maxSize(key)), position, key);
+  if (length >= 24) return StringCodec.writeKey(roomFor(writer, position, StringCodec.maxSize(key)), position, key);
   const bytes = roomFor(writer, position, length + 1);
   for (let index = 0; index < length; index++) {
     const unit = key.charCodeAt(index);
-    if (unit >= 0x80) return StringCodec.write(roomFor(writer, position, StringCodec.maxSize(key)), position, key);
+    if (unit >= 0x80) return StringCodec.writeKey(roomFor(writer, position, StringCodec.maxSize(key)), position, key);
     bytes[position + 1 + index] = unit;
   }
   bytes[position] = MajorBits.Text | length;
   return position + 1 + length;
 }
+
 
 /** Own enumerable string-keyed properties with defined values, in order. */
 export function objectEntries(object: ValueObject): Array<readonly [string, Value]> {
@@ -136,9 +141,10 @@ export function measureMap(map: ReadonlyMap<Value, Value>, upper: boolean, depth
 /** Any key types, in insertion order; undefined values are written (f7).
  * A local cursor with inline paths for the common COSE shapes (integer and
  * short text keys, byte-string and scalar values); anything else goes through
- * the dispatcher. Keys that are equal CBOR values are an error (see checkKeys). */
+ * the dispatcher. Keys written as the same CBOR value are an error (see checkKeys). */
 export function writeMap(writer: Writer, map: ReadonlyMap<Value, Value>, depth: number, writeValue: WriteValue): void {
   const headerOffset = writer.position;
+  const loneSurrogatesBefore = StringCodec.loneSurrogates;
   let position = writeArgument(roomFor(writer, headerOffset, 9), headerOffset, MajorBits.Map, map.size);
   let compareKeys = false;
   for (const [key, value] of map) {
@@ -147,26 +153,26 @@ export function writeMap(writer: Writer, map: ReadonlyMap<Value, Value>, depth: 
     position = writeMapItem(writer, position, value, depth, writeValue);
   }
   writer.position = position;
-  if (compareKeys) checkKeys(map, headerOffset);
+  if (compareKeys || StringCodec.loneSurrogates !== loneSurrogatesBefore) checkKeys(map.keys(), headerOffset);
 }
 
 /** A key a Map can tell apart from another key that CBOR can't: a bigint (1n
  * and 1 are one CBOR integer) or an object (Map compares those by identity). */
 export const isComparableKey = (key: Value): boolean => (typeof key === 'object' ? key !== null : typeof key === 'bigint');
 
-/** A Map's keys are distinct JS values, but some may be equal CBOR values:
- * 1 and 1n, or two equal byte strings, arrays, maps, dates or tags. Written,
- * they are duplicate keys, which is invalid CBOR (and which decoding
- * rejects). Text keys can't collide, so they are skipped. Callers run this
- * only for maps with a comparable key, after writing the entries: the keys
- * are then known to be acyclic and within the depth limit. (So, like other
- * errors after sizing, it can leave caller memory partly written.) */
-export function checkKeys(map: ReadonlyMap<Value, Value>, headerOffset: number): void {
+/** A map's keys are distinct JS values, but some may be written as the same
+ * CBOR value: 1 and 1n, two equal byte strings, arrays, maps, dates or tags,
+ * a Date and tagged(1, its seconds), or two strings that differ only in lone
+ * surrogates. Written, they are duplicate keys, which is invalid CBOR (and
+ * which decoding rejects). Callers run this only for maps with a key that
+ * needs it, after writing the entries: the keys are then known to be acyclic
+ * and within the depth limit. (So, like other errors after sizing, it can
+ * leave caller memory partly written.) */
+export function checkKeys(keys: Iterable<Value>, headerOffset: number): void {
   const identities = createKeyIdentities(true);
   const seen = new Set<number>();
   let compared = 0;
-  for (const key of map.keys()) {
-    if (typeof key === 'string') continue;
+  for (const key of keys) {
     seen.add(identityOf(identities, key));
     compared++;
   }
@@ -210,7 +216,12 @@ export function writeEntries(writer: Writer, entries: ReadonlyArray<readonly [Va
   ensure(writer, 9);
   writer.position = writeArgument(writer.bytes, writer.position, MajorBits.Map, entries.length);
   for (const [key, value] of entries) {
-    writeValue(writer, key, depth);
+    if (typeof key === 'string') {
+      ensure(writer, StringCodec.maxSize(key));
+      writer.position = StringCodec.writeKey(writer.bytes, writer.position, key);
+    } else {
+      writeValue(writer, key, depth);
+    }
     writeValue(writer, value, depth);
   }
 }

@@ -18,6 +18,31 @@ const SHORT_DECODE = 32;
 const isHighSurrogate = (unit: number): boolean => unit >= 0xd800 && unit <= 0xdbff;
 const isLowSurrogate = (unit: number): boolean => (unit & 0xfc00) === 0xdc00;
 
+/** String.prototype.isWellFormed and toWellFormed (ES2024), where present. */
+type WellFormed = { isWellFormed?(): boolean; toWellFormed?(): string };
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'g');
+
+/** Lone surrogates written so far, each as U+FFFD: two distinct strings can
+ * then encode alike. Counted as they are written, by the JS encoder (strings
+ * under SHORT_ENCODE units) or, for longer map keys, by writeKey. A map whose
+ * writing moves the count checks its keys. */
+export let loneSurrogates = 0;
+
+/** Whether the text has no lone surrogate. Natively, a string held as one
+ * byte per character (as ASCII is) answers at once. */
+function isWellFormed(value: string): boolean {
+  const native = (value as WellFormed).isWellFormed;
+  return native !== undefined ? native.call(value) : !LONE_SURROGATE.test(value);
+}
+
+/** The text as UTF-8 carries it: each lone surrogate as U+FFFD. Two distinct
+ * strings can encode alike this way. */
+export function toWellFormed(value: string): string {
+  const native = (value as WellFormed).toWellFormed;
+  return native !== undefined ? native.call(value) : value.replace(LONE_SURROGATES, '�');
+}
+
 /** Exact UTF-8 byte length, with the same lone-surrogate policy as TextEncoder
  * (a lone surrogate becomes U+FFFD, 3 bytes). */
 export function utf8Size(value: string): number {
@@ -64,7 +89,10 @@ function writeUtf8(bytes: Uint8Array, offset: number, value: string): number {
       bytes[offset++] = 0x80 | ((codePoint >>> 6) & 63);
       bytes[offset++] = 0x80 | (codePoint & 63);
     } else {
-      if (codePoint >= 0xd800 && codePoint <= 0xdfff) codePoint = 0xfffd; // lone surrogate
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) { // lone surrogate
+        codePoint = 0xfffd;
+        loneSurrogates++;
+      }
       bytes[offset++] = 0xe0 | (codePoint >>> 12);
       bytes[offset++] = 0x80 | ((codePoint >>> 6) & 63);
       bytes[offset++] = 0x80 | (codePoint & 63);
@@ -110,6 +138,13 @@ export function write(bytes: Uint8Array, offset: number, value: string): number 
   if (actualHeader !== reservedHeader) bytes.copyWithin(offset + actualHeader, payloadStart, payloadEnd);
   writeArgument(bytes, offset, MajorBits.Text, byteLength);
   return offset + actualHeader + byteLength;
+}
+
+/** A map key: as write(), with its lone surrogates counted (see
+ * loneSurrogates) even when it is long enough for the native encoder. */
+export function writeKey(bytes: Uint8Array, offset: number, value: string): number {
+  if (value.length >= SHORT_ENCODE && !isWellFormed(value)) loneSurrogates++;
+  return write(bytes, offset, value);
 }
 
 /** Short ASCII: checks 8 bytes at a time and builds 8 characters per call.

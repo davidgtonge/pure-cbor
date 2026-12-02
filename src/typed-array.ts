@@ -37,8 +37,9 @@ const tags: Readonly<Partial<Record<number, TagDescriptor>>> = {
   86: { ArrayType: Float64Array, littleEndian: true },
 };
 
-/** 0 means a plain byte string (Uint8Array), for interoperability. */
-function tagOf(value: unknown): number {
+/** The tag a typed array encodes with: its element type in this platform's
+ * byte order. 0 means a plain byte string (Uint8Array), for interoperability. */
+export function tagOf(value: unknown): number {
   switch (arrayKind(value)) {
     case 'Uint8Array': return 0;
     case 'Uint8ClampedArray': return 68;
