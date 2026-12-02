@@ -97,7 +97,7 @@ The addon still wins on arrays of very short strings and on a single long string
 npm install pure-cbor
 ```
 
-Plain ESM with TypeScript declarations, needing only ES2023 and `TextEncoder`/`TextDecoder`. Tested on Node 22, 24 and 26, Deno, Bun, workerd, and Chromium, Firefox and WebKit, both on the page and in web workers.
+Plain ESM with TypeScript declarations, needing only ES2023 and `TextEncoder`/`TextDecoder`. CommonJS code can `require('pure-cbor')` where Node supports `require()` of ES modules (22.12 and later). Tested on Node 22, 24 and 26, Deno, Bun, workerd, and Chromium, Firefox and WebKit, both on the page and in web workers.
 
 ```ts
 import { encode, decode } from 'pure-cbor';
@@ -332,13 +332,14 @@ interface SimpleValue { readonly simple: number }                  // simple(n)
 
 Notes:
 
-- **Dates.** Tag 1 (epoch seconds) is exact. Tag 0 text is read with `Date.parse`, which is lenient: text without a time zone is read as local time, and an impossible day such as February 31 rolls over. For strict RFC 3339 checking, pass your own decoder: `tags: { 0: yourParser }`.
+- **Dates.** Tag 1 (epoch seconds) is exact. Tag 1 beyond the range of `Date` (±8.64e15 ms, about ±275,000 years) is an `invalid-tag-content` error rather than an Invalid Date. Tag 0 text is read with `Date.parse`, which is lenient: text without a time zone is read as local time, and an impossible day such as February 31 rolls over. For strict RFC 3339 checking, pass your own decoder: `tags: { 0: yourParser }`.
 - **Integers and floats.** Safe integers always encode as CBOR integers in their preferred width, so millisecond timestamps reach other languages as integers. `5n` encodes like `5`, because CBOR has one integer type, so it decodes as the number `5`. cbor-x decodes 64-bit integers as `BigInt` unless created with `int64AsNumber: true`.
 - **Objects:**
   - Encoding takes own enumerable string keys in `Object.keys` order, with the preferred header. Properties set to `undefined` are omitted, as in JSON. Symbol keys are ignored. `Set`, class instances and boxed primitives are rejected rather than silently flattened.
   - A `__proto__` key decodes as an own data property: no prototype pollution, no renaming.
 - **Maps.** In the default `'auto'` mode, a map whose keys are all text decodes as a plain object, so a `Map` with only string keys comes back as an object. Use `maps: 'map'` to always get `Map`.
-- **Duplicate keys** are rejected by default (`duplicateKeys: 'last-wins'` to keep the last). `Map` keys that are byte strings, arrays, maps or tags are compared as CBOR values, so equal ones are duplicates however they are encoded. With `'last-wins'` they merge as primitive keys do: the first key keeps its place and takes the last value.
+- **Duplicate keys** are rejected by default (`duplicateKeys: 'last-wins'` to keep the last). `Map` keys that are byte strings, arrays, maps or tags are compared as CBOR values, so equal ones are duplicates however they are encoded. With `'last-wins'` they merge as primitive keys do: the first key keeps its place and takes the last value. Keys are compared as the JavaScript values they decode to, so a few keys that CBOR tells apart count as equal: integer `0` and float `0.0` (both the number `0`), or a byte string and the same bytes in typed-array tag 64. Use `mapKeys: 'integer-or-text'` to reject float keys outright.
+- **Duplicate keys on encode.** A `Map` can hold keys that are distinct in JavaScript but the same CBOR value: `1` and `1n`, or two equal byte strings, arrays, maps, dates or tags. Encoding one is a `duplicate-key` error in every mode, since the output would be invalid CBOR. Only maps with a bigint or object key are checked, so integer- and text-keyed maps pay nothing.
 - **Indefinite-length items** (`5f`, `7f`, `9f`, `bf` … `ff`) are accepted on decode, including in streams. pure-cbor always encodes definite lengths. Text chunks must each be valid UTF-8 (RFC 8949 §3.2.3). Chunks are joined into one buffer with no allocation per chunk, so a string split into one-byte chunks costs no more memory than its size.
 
 ### Encode options
@@ -352,7 +353,7 @@ The same options apply to `encodeInto`, `write`, `encodedSize`, `maxEncodedSize`
 
 - **Default:** fastest. Floats are binary64 (cbor-x does the same).
 - **`floats: 'shortest'`:** uses binary16 or binary32 wherever they hold the value exactly. NaN becomes the canonical `f97e00`.
-- **`deterministic: true`:** produces canonical bytes for hashing and signing. Keys that encode identically (such as `1` and `1n` in one `Map`) are a `duplicate-key` error. These modes run through a separate writer, so the default path never checks options.
+- **`deterministic: true`:** produces canonical bytes for hashing and signing. These modes run through a separate writer, so the default path never checks options.
 
 Not supported: `Set`, `DataView`, bare `ArrayBuffer`, `Float16Array` and the float16/float128 typed-array tags (80, 83, 84, 87), multi-dimensional arrays (tag 40), tag numbers beyond 2^53, cbor-x records and packing, encoding indefinite lengths, diagnostic notation, CDDL. Non-preferred argument widths are accepted when decoding.
 
@@ -375,7 +376,7 @@ decode(wire, { unknownTags: 'reject' });       // default 'tagged'; 'reject' als
 - Every container's declared length is checked against its limit and the remaining input before anything is allocated.
 - A per-decode item budget, bounded by the input length, stops a chain of nested headers from preallocating far more than the message could contain.
 - Deep input fails with `depth-limit` instead of overflowing the stack. Tags count toward depth too.
-- Encoding enforces the same depth limit, which also turns cyclic input into a typed `depth-limit` error.
+- Encoding enforces the same depth limit, counting the tags it writes for dates and bignums, so output within the limit decodes within it. This also turns cyclic input into a typed `depth-limit` error.
 
 This isn't a full memory-budget guarantee; apply message byte limits at the transport boundary too.
 
@@ -426,6 +427,7 @@ stream.ts          Web Streams and async-iterator adapters over sequence.ts
 array.ts           arrays: inline scalar loops, nested items via the dispatcher
 map.ts             objects and Map: enumeration, keys, modes, duplicates, sorted (deterministic) entries
 keys.ts            decoded-key cache
+key-identity.ts    map keys compared as CBOR values, for duplicate detection
 scalar.ts          shared scalar writer for the dispatcher
 number.ts          numbers
 string.ts          UTF-8 and short ASCII paths
