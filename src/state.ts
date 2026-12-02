@@ -1,5 +1,6 @@
 import { fail } from './error.js';
 import type { ErrorCode } from './error.js';
+import type { KeyIdentities } from './key-identity.js';
 import type { DecodeOptions, Value } from './types.js';
 
 const DEFAULT_MAX_ARRAY_LENGTH = 1_000_000;
@@ -33,6 +34,9 @@ export interface DecodeState extends TextWindow {
   /** Byte strings copied during this decode (see arena.ts). */
   arena: Uint8Array | undefined;
   arenaUsed: number;
+  /** Map keys compared as CBOR values (see key-identity.ts), created when a
+   * map first has object keys to compare. */
+  keyIdentities: KeyIdentities | undefined;
   /** Byte strings go into the arena ('copy', the default). */
   readonly useArena: boolean;
   readonly maxArrayLength: number;
@@ -80,6 +84,7 @@ export function createState(bytes: Uint8Array, position: number, options: Decode
     floatView: undefined,
     arena: undefined,
     arenaUsed: 0,
+    keyIdentities: undefined,
     windowStart: 0,
     windowText: '',
     useArena: options?.binaryOwnership === undefined || options.binaryOwnership === 'copy',

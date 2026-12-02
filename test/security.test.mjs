@@ -51,3 +51,36 @@ test('chunked text: joined once, split characters rejected, replacement as per c
   assert.equal(decode(chunked('c3', 'a9'), { invalidUtf8: 'replace' }), new TextDecoder().decode(hex('c3')) + new TextDecoder().decode(hex('a9')));
   assert.equal(decode(chunked('61ff', '62'), { invalidUtf8: 'replace' }), 'a\ufffdb');
 });
+
+test('map keys nested in map keys are compared in linear time', () => {
+  // 127 maps, each { <the next map>: 0, []: 0 }, the innermost key a 1 MiB
+  // byte string. Every level compares its two object keys; describing each
+  // level's key from scratch made this take 11 seconds (46 for 4 MiB).
+  const levels = 127;
+  const size = 1 << 20;
+  const bytes = new Uint8Array(levels + 5 + size + 3 * levels);
+  bytes.fill(0xa2, 0, levels);
+  bytes.set([0x5a, 0x00, 0x10, 0x00, 0x00], levels); // byte string of 2^20 bytes
+  bytes.fill(0x41, levels + 5, levels + 5 + size);
+  for (let level = 0; level < levels; level++) bytes.set([0x00, 0x80, 0x00], levels + 5 + size + 3 * level);
+  for (const duplicateKeys of ['reject', 'last-wins']) {
+    const start = performance.now();
+    assert.ok(decode(bytes, { duplicateKeys }) instanceof Map);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 2000, `${duplicateKeys}: ${elapsed.toFixed(0)} ms`);
+  }
+});
+
+test('object keys are compared as CBOR values at any depth', () => {
+  // {a: 1, b: 2} and {b: 2, a: 1} as keys: one map, whatever the entry order.
+  assert.throws(() => decode(hex('a2 a2616101616202 00 a2616202616101 00'.replace(/ /g, ''))), error('duplicate-key'));
+  // [{a: [h'01']}] twice, and a nested key that is itself a map with a map key.
+  assert.throws(() => decode(hex('a2 81a161618141 01 00 81a161618141 01 01'.replace(/ /g, ''))), error('duplicate-key'));
+  assert.throws(() => decode(hex('a2 a1a1010200 00 a1a1010200 01'.replace(/ /g, ''))), error('duplicate-key'));
+  // 1 and 1 as integers in different widths inside arrays are one value.
+  assert.throws(() => decode(hex('a2 8101 00 811801 00'.replace(/ /g, ''))), error('duplicate-key'));
+  // Distinct values stay distinct: a float, an undefined (f7) value, a deeper difference.
+  for (const wire of ['a2 8101 00 81f93e00 00', 'a2 a16161f7 00 a0 00', 'a2 81a1616101 00 81a1616102 00']) {
+    assert.equal(decode(hex(wire.replace(/ /g, ''))).size, 2, wire);
+  }
+});

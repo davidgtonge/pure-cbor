@@ -3,9 +3,10 @@ import { argumentEnd, argumentSize, readArgumentValue, writeArgument, Info, Majo
 import * as NumberCodec from './number.js';
 import * as StringCodec from './string.js';
 import * as Simple from './simple.js';
-import * as Tag from './tag.js';
 import * as TypedArrayCodec from './typed-array.js';
 import * as KeyCache from './keys.js';
+import { createKeyIdentities, identityOf } from './key-identity.js';
+import type { KeyIdentities } from './key-identity.js';
 import { fail } from './error.js';
 import { enterContainer, leaveContainer } from './state.js';
 import type { DecodeState, ReadValue } from './state.js';
@@ -283,61 +284,32 @@ function hasEqualBytes(arrays: readonly Uint8Array[]): boolean {
   return false;
 }
 
-/** A string that two keys share exactly when they are equal CBOR values:
- * integers equal whether number or bigint, maps and objects equal whatever
- * their entry order. Each part delimits itself, so the parts can't run into
- * each other. Built from the decoded value, so decoding needs no encoder. */
-function keyFingerprint(value: Value): string {
-  switch (typeof value) {
-    case 'string': return 's' + JSON.stringify(value);
-    case 'bigint': return 'i' + value.toString();
-    case 'number':
-      return Number.isSafeInteger(value) && !Object.is(value, -0) ? 'i' + String(value) : 'f' + (Object.is(value, -0) ? '-0' : String(value));
-    case 'boolean': return value ? 'T' : 'F';
-    case 'undefined': return 'U';
-  }
-  if (value === null) return 'N';
-  if (value instanceof Uint8Array) return 'b' + bytesFingerprint(value);
-  if (ArrayBuffer.isView(value)) {
-    return 'y' + value.constructor.name + bytesFingerprint(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
-  }
-  if (Array.isArray(value)) return '[' + value.map(keyFingerprint).join(',') + ']';
-  if (value instanceof Date) return 'd' + String(value.getTime());
-  if (value instanceof Map) return entriesFingerprint(Array.from(value));
-  if (Tag.isTagged(value)) return 't' + String(value.tag) + '(' + keyFingerprint(value.value) + ')';
-  if (Simple.isSimpleValue(value)) return 'x' + String(value.simple);
-  return entriesFingerprint(Object.entries(value));
-}
-
-function entriesFingerprint(entries: ReadonlyArray<readonly [Value, Value]>): string {
-  return '{' + entries.map(([key, item]) => keyFingerprint(key) + '=' + keyFingerprint(item)).toSorted().join(',') + '}';
-}
-
-function bytesFingerprint(bytes: Uint8Array): string {
-  let text = String(bytes.length) + ':';
-  for (const byte of bytes) text += (byte < 16 ? '0' : '') + byte.toString(16);
-  return text;
+/** The decode's key identities (see key-identity.ts), created on first use
+ * and shared by every map in the decode, so keys nested in keys are
+ * described once. */
+function keyIdentitiesOf(state: DecodeState): KeyIdentities {
+  return state.keyIdentities ??= createKeyIdentities(false);
 }
 
 /** A Map tells primitive keys apart by value but object keys (byte strings,
  * arrays, maps, tags, dates) only by identity, so two equal byte strings are
  * two entries. This runs only for maps that have object keys. Byte strings,
  * the common case, are equal when their bytes are; the rest are compared by
- * fingerprint. */
+ * key identity. */
 function checkObjectKeys(state: DecodeState, objectKeys: readonly Value[], headerOffset: number): void {
   if (!state.rejectDuplicateKeys || objectKeys.length < 2) return;
   const byteStrings: Uint8Array[] = [];
-  const fingerprints = new Set<string>();
+  const identities = new Set<number>();
   let otherKeys = 0;
   for (const key of objectKeys) {
     if (key instanceof Uint8Array) {
       byteStrings.push(key);
     } else {
-      fingerprints.add(keyFingerprint(key));
+      identities.add(identityOf(keyIdentitiesOf(state), key));
       otherKeys++;
     }
   }
-  if (hasEqualBytes(byteStrings) || fingerprints.size !== otherKeys) fail('duplicate-key', headerOffset, 'Duplicate map key');
+  if (hasEqualBytes(byteStrings) || identities.size !== otherKeys) fail('duplicate-key', headerOffset, 'Duplicate map key');
 }
 
 /** Any key but definite text, which is always allowed: checked here, off
@@ -352,25 +324,25 @@ function readOtherKey(state: DecodeState, keyToken: number, readValue: ReadValue
 /** With duplicateKeys: 'last-wins', an object key equal to an earlier one
  * becomes that earlier key, so its value replaces the earlier value in
  * place, as a repeated primitive key's does. */
-function earlierEqualKey(keysByFingerprint: Map<string, Value>, key: Value): Value {
-  const fingerprint = keyFingerprint(key);
-  const earlier = keysByFingerprint.get(fingerprint);
+function earlierEqualKey(state: DecodeState, keysByIdentity: Map<number, Value>, key: Value): Value {
+  const identity = identityOf(keyIdentitiesOf(state), key);
+  const earlier = keysByIdentity.get(identity);
   if (earlier !== undefined) return earlier;
-  keysByFingerprint.set(fingerprint, key);
+  keysByIdentity.set(identity, key);
   return key;
 }
 
 function readIntoMap(state: DecodeState, map: Map<Value, Value>, index: number, entryCount: number, headerOffset: number, readValue: ReadValue): Map<Value, Value> {
   const bytes = state.bytes;
   let objectKeys: Value[] | undefined;
-  let keysByFingerprint: Map<string, Value> | undefined;
+  let keysByIdentity: Map<number, Value> | undefined;
   for (; moreEntries(state, index, entryCount, headerOffset); index++) {
     readable(bytes, state.position, 1);
     const keyToken = bytes[state.position];
     let key = isDefiniteText(keyToken) ? readTextKey(state, keyToken) : readOtherKey(state, keyToken, readValue);
     if (typeof key === 'object' && key !== null) {
       if (state.rejectDuplicateKeys) (objectKeys ??= []).push(key);
-      else key = earlierEqualKey(keysByFingerprint ??= new Map(), key);
+      else key = earlierEqualKey(state, keysByIdentity ??= new Map(), key);
     }
     map.set(key, readEntryValue(state, readValue));
   }
