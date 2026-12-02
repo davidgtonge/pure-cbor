@@ -53,7 +53,11 @@ function dateFromEpoch(content: Value, offset: number): Date {
   }
   // Date holds whole milliseconds; rounding undoes float error from the
   // seconds conversion (so encode -> decode returns the same Date).
-  return new Date(Math.round(content * 1000));
+  const date = new Date(Math.round(content * 1000));
+  // Beyond ±8.64e15 ms (about ±275,000 years) a Date is invalid, which would
+  // hide the value, and encoding it back fails.
+  if (Number.isNaN(date.getTime())) fail('invalid-tag-content', offset, 'Tag 1 content is outside the range of Date');
+  return date;
 }
 
 // ---------------------------------------------------------------- decoding

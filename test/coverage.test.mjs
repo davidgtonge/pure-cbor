@@ -66,6 +66,11 @@ test('dates: tag 1 on encode; tags 0 and 1 on decode', () => {
   assert.throws(() => encode(new Date(NaN)), error('unsupported-type'));
   assert.throws(() => decode(hex('c06474657374')), error('invalid-tag-content')); // tag 0 "test"
   assert.throws(() => decode(hex('c16161')), error('invalid-tag-content'));
+  // Tag 1 beyond the range of Date (±8.64e15 ms): 1e300, -1e300 and 2^46 seconds.
+  for (const wire of ['c1fb7e37e43c8800759c', 'c1fbfe37e43c8800759c', 'c11b0000400000000000']) {
+    assert.throws(() => decode(hex(wire)), error('invalid-tag-content'), wire);
+  }
+  for (const limit of [8.64e15, -8.64e15]) assert.equal(decode(encode(new Date(limit))).getTime(), limit);
 });
 
 test('tags: Tagged pass-through, custom decoders, self-description, limits', () => {
