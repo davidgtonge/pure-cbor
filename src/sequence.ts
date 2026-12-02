@@ -61,21 +61,37 @@ interface ScanState {
   itemsPending: number;
   /** For each open indefinite-length item, the itemsPending to restore at its break. */
   readonly openIndefinite: number[];
+  /** For each open indefinite-length item, its major type: chunks of a string
+   * must be definite strings of the same type. */
+  readonly openKinds: number[];
+  /** After a deferred fault (see deferToDecoder): bytes of padding the decoder
+   * needs past the item's end. 0 for a complete item. */
+  lookahead: number;
 }
 
 function resetScan(scan: ScanState, position: number): void {
   scan.position = position;
   scan.itemsPending = 1;
   scan.openIndefinite.length = 0;
+  scan.openKinds.length = 0;
+  scan.lookahead = 0;
 }
 
-/** A malformed header: end the item just after it, so the decoder reads up to
- * this point and reports the error itself. The error is then the same
- * wherever chunk boundaries fall. */
-function deferToDecoder(scan: ScanState, headerOffset: number): number {
-  scan.position = headerOffset + 1;
+/** A malformed header: end the item just after it (`headerEnd`, including any
+ * argument bytes the decoder reads to find the fault), so the decoder reads up
+ * to this point and reports the error itself. Before reading a container's
+ * items, the decoder checks its declared length against the bytes left, so it
+ * is given padding past the end: a byte for every item still pending, which
+ * the rest of the stream would have to hold. The error is then the same
+ * wherever chunk boundaries fall, and however much of the stream has arrived. */
+function deferToDecoder(scan: ScanState, headerEnd: number): number {
+  let pending = scan.itemsPending + scan.openIndefinite.length;
+  for (const saved of scan.openIndefinite) pending += saved;
+  scan.lookahead = pending;
+  scan.position = headerEnd;
   scan.itemsPending = 0;
   scan.openIndefinite.length = 0;
+  scan.openKinds.length = 0;
   return 0;
 }
 
@@ -91,26 +107,35 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
     // Directly inside an open indefinite-length item: its children are not counted.
     const atIndefiniteLevel = scan.itemsPending === 0;
     if (token === Token.Break) {
-      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset);
+      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset + 1);
       scan.itemsPending = scan.openIndefinite.pop()!;
+      scan.openKinds.pop();
       scan.position = headerOffset + 1;
       continue;
     }
+    // Directly inside an indefinite-length string: only definite strings of its type.
+    const openKind = scan.openKinds[scan.openKinds.length - 1];
+    if (atIndefiniteLevel && openKind <= Major.Text && (majorType !== openKind || additionalInfo === Info.Indefinite)) {
+      return deferToDecoder(scan, headerOffset + 1);
+    }
     if (additionalInfo === Info.Indefinite) {
-      if (majorType < Major.Bytes || majorType > Major.Map) return deferToDecoder(scan, headerOffset);
+      if (majorType < Major.Bytes || majorType > Major.Map) return deferToDecoder(scan, headerOffset + 1);
       if (!atIndefiniteLevel) scan.itemsPending--;
       scan.openIndefinite.push(scan.itemsPending);
+      scan.openKinds.push(majorType);
       scan.itemsPending = 0;
       scan.position = headerOffset + 1;
     } else {
-      if (additionalInfo > Info.EightBytes) return deferToDecoder(scan, headerOffset); // reserved
+      if (additionalInfo > Info.EightBytes) return deferToDecoder(scan, headerOffset + 1); // reserved
       const headerSize = additionalInfo < 24 ? 1 : 1 + (1 << (additionalInfo - 24));
       if (headerOffset + headerSize > end) return headerOffset + headerSize - end;
       // Integers, simple values and floats are complete with their header;
       // their values are validated by the decoder, not here.
       const carriesLength = majorType > Major.Negative && majorType < Major.Simple;
       if (carriesLength && additionalInfo === Info.EightBytes && readUint32(bytes, headerOffset + 1) > 0x1fffff) {
-        return deferToDecoder(scan, headerOffset); // a length beyond 2^53
+        // A length beyond 2^53. The decoder reads all 8 argument bytes to
+        // report integer-overflow, so they belong to the item.
+        return deferToDecoder(scan, headerOffset + headerSize);
       }
       scan.position = headerOffset + headerSize;
       if (!atIndefiniteLevel) scan.itemsPending--;
@@ -155,7 +180,19 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
   let assembly: Uint8Array | undefined;
   let filled = 0;
   let itemOffset = 0;                // stream offset where the spanning item starts
-  const scan: ScanState = { position: 0, itemsPending: 0, openIndefinite: [] };
+  const scan: ScanState = { position: 0, itemsPending: 0, openIndefinite: [], openKinds: [], lookahead: 0 };
+
+  /** Decode the item the scan just completed, bytes[start, scan.position). A
+   * fault the scanner deferred is read from a copy with the padding it asked
+   * for, so the decoder reaches the fault and reports it. Offsets are
+   * relative to `start`. */
+  function decodeScanned(bytes: Uint8Array, start: number): Value {
+    if (scan.lookahead === 0) return readWhole(binary(bytes.subarray(start, scan.position)), options);
+    const padded = new Uint8Array(scan.position - start + scan.lookahead);
+    padded.set(bytes.subarray(start, scan.position));
+    read(binary(padded), 0, options); // throws, at the fault or before it
+    return fail('invalid-header', scan.position - start - 1, 'Malformed CBOR item');
+  }
 
   function append(chunk: Uint8Array, start: number, end: number): void {
     const needed = filled + end - start;
@@ -187,7 +224,7 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
       let value: Value | undefined;
       try {
         needed = scanItem(assembly!, 0, filled, scan, maxItemBytes, limits);
-        if (needed === 0) value = readWhole(binary(assembly!.subarray(0, scan.position)), options);
+        if (needed === 0) value = decodeScanned(assembly!, 0);
       } catch (error) {
         throw atStreamOffset(error, itemOffset);
       }
@@ -216,6 +253,7 @@ export function createSequenceDecoder(options: SequenceDecodeOptions = {}): Sequ
         let needed: number;
         try {
           needed = scanItem(chunk, offset, chunk.length, scan, maxItemBytes, limits);
+          if (needed === 0 && scan.lookahead > 0) decodeScanned(chunk, offset); // a fault: throws
         } catch (error) {
           throw atStreamOffset(error, streamOffset + offset);
         }

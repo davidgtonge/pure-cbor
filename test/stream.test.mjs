@@ -241,7 +241,9 @@ test('malformed input reports the same error code however it is chunked', () => 
   const hex = s => Uint8Array.from(Buffer.from(s, 'hex'));
   const cases = ['ff', 'f7', '1c', '7f', '9f01ff', '9affffffff01', 'ba00ffffff', 'a2616101616102', '62c328',
     'c000', 'a10102', 'd84c40', 'fb7ff8', '8181818181818181f6',
-    '9f9f01', 'bf6161ff', '5f6161ff', '7f61c361bcff', 'c61f', 'f818', '9f01', 'c2a0', 'bf9f01ffff'];
+    '9f9f01', 'bf6161ff', '5f6161ff', '7f61c361bcff', 'c61f', 'f818', '9f01', 'c2a0', 'bf9f01ffff',
+    '5bffffffffffffffff', '9b0020000000000000', '81bb0020000000000000',
+    '83ff0102', '8301ff02', 'a2ff000000', '8301fc02', '83015f00', '82017f6161600000', '825f5f00ffff00'];
   const prefix = encode({ ok: [1, 'x'] });
   for (const malformed of cases) {
     const bytes = concat([prefix, hex(malformed)]);
