@@ -135,7 +135,7 @@
   <p class="lede">pure-cbor implements CBOR (RFC 8949) in about 2,800 lines of strict TypeScript, with no runtime dependencies. This page is one walk through it. Try the codec first; it is the real library, running in your browser. Then follow a value through the code: the principles it is built on, the encode path, the decode path, streaming, and how we know it is fast and correct.</p>
   <ul class="badges" aria-label="Facts">
     <li>npm: <code>pure-cbor</code></li>
-    <li>Plain ESM with TypeScript declarations</li>
+    <li>Plain ESM with TypeScript declarations, and <code>require()</code> where Node loads ES modules (22.12 and later)</li>
     <li>No Node APIs, no generated code (CSP-safe)</li>
     <li>MIT licence</li>
   </ul>
@@ -220,7 +220,7 @@
   </header>
   <section class="topic">  <h3 id="principles-explicit-state">1. Explicit state over hidden state</h3>
   <p>A decoder needs a cursor, a nesting depth and some limits. Rather than keeping them in a class instance or module variables, pure-cbor puts them in one plain record. The record is created for a single decode call and passed down by argument, so every function that touches it says so in its signature.</p>
-<figure class="code" data-source="src/state.ts" data-lines="9-35,41-45"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** Explicit state for decoding one container tree. Created per decode call
+<figure class="code" data-source="src/state.ts" data-lines="10-36,45-49"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** Explicit state for decoding one container tree. Created per decode call
  * (only when the value is an array or map) and passed down; nothing is
  * shared between calls. */
 /** The current text window (see string.ts): part of the input, masked to
@@ -357,7 +357,7 @@ export function profileOf(options: EncodeOptions | undefined): EncodeProfile {
   if (options.deterministic) return DETERMINISTIC;
   return options.floats === 'shortest' ? SHORTEST_FLOATS : DEFAULT_PROFILE;
 }</code></pre></figure>
-<figure class="code" data-source="src/codec.ts" data-lines="116-121,144-159"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** A write function for non-default options (shortest floats, sorted keys).
+<figure class="code" data-source="src/codec.ts" data-lines="124-129,157-172"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** A write function for non-default options (shortest floats, sorted keys).
  * These modes are opt-in and slower anyway (sorting), so this is a plain
  * recursive dispatcher; keeping it separate means the default writeValue
  * never checks options. (Reading them per object cost ~10% on small objects.) */
@@ -536,7 +536,7 @@ function decodeAscii(bytes: Uint8Array, start: number, end: number): string | un
   <section class="topic">  <h3 id="principles-measured-performance">6. Performance is measured, one process per benchmark</h3>
   <p>Each workload in the benchmark runs in its own Node process. The README explains why: workloads sharing a process skew each other's V8 type feedback by up to 2×. Results are the median of 5 × 80 ms rounds, and BENCHMARK.md treats anything within about ±10% of 1.0 as level, because repeated runs of the same code moved that much.</p>
   <p>Measurements decide the shape of the code, and the code records them where they apply. Here a helper that would read more cleanly was kept out of the object loop, because V8 did not reliably inline it:</p>
-<figure class="code" data-source="src/map.ts" data-lines="252-264"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Whether another entry follows; consumes the break of an indefinite map.
+<figure class="code" data-source="src/map.ts" data-lines="280-292"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Whether another entry follows; consumes the break of an indefinite map.
  * Loops test `index &lt; entryCount` themselves first: per-entry calls here,
  * when V8 did not inline them, made small-object decoding bimodal (+40%). */
 function moreEntries(state: DecodeState, index: number, entryCount: number, headerOffset: number): boolean {
@@ -549,7 +549,7 @@ function moreEntries(state: DecodeState, index: number, entryCount: number, head
   if (index &gt;= state.maxMapEntries) fail('map-limit', headerOffset, 'Map exceeds maxMapEntries');
   return true;
 }</code></pre></figure>
-<figure class="code" data-source="src/map.ts" data-lines="388-392"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** state.position is immediately after the map's initial byte. Text keys build
+<figure class="code" data-source="src/map.ts" data-lines="387-391"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** state.position is immediately after the map's initial byte. Text keys build
  * a plain object; Map is used in 'map' mode, or in 'auto' mode from the first
  * non-text key. The object loop stays in this function: one call deeper, it
  * was not reliably inlined and small-object decoding became bimodal. */
@@ -637,7 +637,7 @@ const copyOut = (bytes: Uint8Array, end: number): Uint8Array =&gt; bytes.slice(0
   <p>The README gives the reason for this design: in V8 every typed array over 64 bytes is a separate off-heap allocation of about 0.5 µs, so allocation count dominates. Writing once into reused memory and copying out once gives one output allocation and no sizing pass.</p></section>
       <section class="step" data-nodes="writerFor" data-bytes="" data-note="No options were passed, so the profile is the default one, and writerFor returns writeValue after one identity comparison.">  <h3 id="encode-writer-for">3. <code>writerFor()</code> picks the write function</h3>
   <p>For the default profile this is a single identity comparison. Other profiles get a separate recursive writer, built once and kept in a <code>Map</code>. <a href="#principles-options-choose-functions">Principle 2</a> shows how profiles are chosen.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="147-159"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">const writers = new Map&lt;EncodeProfile, WriteValue&gt;();
+<figure class="code" data-source="src/codec.ts" data-lines="160-172"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">const writers = new Map&lt;EncodeProfile, WriteValue&gt;();
 
 /** The write function for an encode profile. The default needs no lookup:
  * this runs on every encode call. */
@@ -651,8 +651,8 @@ export function writerFor(profile: EncodeProfile): WriteValue {
   return writer;
 }</code></pre></figure></section>
       <section class="step" data-nodes="writeValue" data-bytes="" data-note="A plain object, so writeValue hands it to writeObject.">  <h3 id="encode-write-value">4. <code>writeValue()</code>: the dispatcher</h3>
-  <p>The dispatcher tests the common types first: scalars, then arrays, plain objects, byte strings and typed arrays. The rarer variants are moved into a second function, <code>writeRareValue</code>, which keeps the hot one small. Containers get <code>nestedDepth(depth)</code>, which fails with <code>depth-limit</code> at 128 levels. That limit also turns cyclic input into a typed error.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="22-28,64-106"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Encode-side nesting limit; also turns cyclic input into a typed error. */
+  <p>The dispatcher tests the common types first: scalars, then arrays, plain objects, byte strings and typed arrays. The rarer variants are moved into a second function, <code>writeRareValue</code>, which keeps the hot one small. Containers get <code>nestedDepth(depth)</code>, which fails with <code>depth-limit</code> at 128 levels. So do the tags the encoder writes itself, for dates and bignums, since the decoder counts every tag as a level: anything that encodes within the limit decodes within it. The limit also turns cyclic input into a typed error.</p>
+<figure class="code" data-source="src/codec.ts" data-lines="22-28,68-113"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Encode-side nesting limit; also turns cyclic input into a typed error. */
 const MAX_ENCODE_DEPTH = 128;
 
 function nestedDepth(depth: number): number {
@@ -683,13 +683,16 @@ export function writeValue(writer: Writer, value: Value, depth: number): void {
   }
 }
 
-/** bigint, Date, Map, Tagged and SimpleValue. */
+/** bigint, Date, Map, Tagged and SimpleValue. Dates and bignums are tags, so
+ * like Tagged values they take a level of nesting, as the decoder counts them:
+ * output within the depth limit decodes within it. */
 function writeRareValue(writer: Writer, value: Value, depth: number): void {
   if (typeof value === 'bigint') {
+    if (Bignum.isBignum(value)) nestedDepth(depth); // tag 2 or 3
     ensure(writer, Bignum.size(value));
     writer.position = Bignum.write(writer.bytes, writer.position, value);
   } else if (value instanceof Date) {
-    writeDate(writer, value, false);
+    writeDate(writer, value, false, depth);
   } else if (value instanceof Map) {
     MapCodec.writeMap(writer, value, nestedDepth(depth), writeValue);
   } else if (Tag.isTagged(value)) {
@@ -825,7 +828,7 @@ export function write(writer: Writer, values: readonly Value[], depth: number, w
 }</code></pre></figure></section>
       <section class="step" data-nodes="object" data-bytes="0" data-note="The a2 header was reserved before the entries and filled in after them: major type 5 (map), 2 entries.">  <h3 id="encode-objects">8. Plain objects and the back-patched header</h3>
   <p>Only objects whose prototype is <code>Object.prototype</code> or <code>null</code> are encoded as maps; dates, class instances and boxed primitives are rejected rather than flattened. Keys are enumerated with <code>for…in</code>, and the own-property check runs only if <code>Object.prototype</code> has gained enumerable properties.</p>
-<figure class="code" data-source="src/map.ts" data-lines="21-34"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Plain objects only: prototype Object.prototype or null. Dates, Maps, class
+<figure class="code" data-source="src/map.ts" data-lines="22-35"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Plain objects only: prototype Object.prototype or null. Dates, Maps, class
  * instances and boxed primitives are rejected rather than silently flattened. */
 export function isPlainObject(value: unknown): value is ValueObject {
   if (typeof value !== 'object' || value === null) return false;
@@ -840,7 +843,7 @@ function objectPrototypeHasEnumerableKeys(): boolean {
   return false;
 }</code></pre></figure>
   <p>The entry count is only known after the loop, because properties set to <code>undefined</code> are skipped. So the writer reserves one header byte, which is enough for up to 23 entries, and fills it in at the end. A larger map shifts its entries right by the extra header bytes, which keeps the preferred, smallest header.</p>
-<figure class="code" data-source="src/map.ts" data-lines="58-110"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** One pass with a local cursor. The entry count is only known at the end, so
+<figure class="code" data-source="src/map.ts" data-lines="59-111"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** One pass with a local cursor. The entry count is only known at the end, so
  * a 1-byte header (fewer than 24 entries, the common case) is reserved and
  * filled in last; larger maps shift their entries right to fit the wider
  * header, which keeps the preferred (smallest) encoding. */
@@ -895,17 +898,45 @@ function writeKey(writer: Writer, position: number, key: string): number {
 }</code></pre></figure></section>
       <section class="step" data-nodes="map" data-bytes="" data-note="A plain object is not a Map, so this path is not taken here. A COSE key would take it.">  <h3 id="encode-maps">9. <code>Map</code>: any keys, inline COSE shapes</h3>
   <p>A <code>Map</code> knows its size up front, so its header is written first. Keys and values share one helper with inline paths for the shapes COSE uses: integer and short text keys, and byte-string and scalar values.</p>
-<figure class="code" data-source="src/map.ts" data-lines="135-161"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Any key types, in insertion order; undefined values are written (f7).
+  <p>A <code>Map</code> can hold keys that are different in JavaScript but the same CBOR value: <code>1</code> and <code>1n</code>, or two byte strings, arrays or dates that are equal but not the same object. Written as they are, they would be duplicate keys, which is invalid CBOR. So a map with a bigint or object key has its keys compared as CBOR values after writing (see <a href="#decode-maps">duplicate detection on decode</a>), and a repeat is a <code>duplicate-key</code> error. The loop only notes whether such a key appeared, so integer- and text-keyed maps, the COSE shapes, pay nothing more.</p>
+<figure class="code" data-source="src/map.ts" data-lines="136-189"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Any key types, in insertion order; undefined values are written (f7).
  * A local cursor with inline paths for the common COSE shapes (integer and
  * short text keys, byte-string and scalar values); anything else goes through
- * the dispatcher. */
+ * the dispatcher. Keys that are equal CBOR values are an error (see checkKeys). */
 export function writeMap(writer: Writer, map: ReadonlyMap&lt;Value, Value&gt;, depth: number, writeValue: WriteValue): void {
-  let position = writeArgument(roomFor(writer, writer.position, 9), writer.position, MajorBits.Map, map.size);
+  const headerOffset = writer.position;
+  let position = writeArgument(roomFor(writer, headerOffset, 9), headerOffset, MajorBits.Map, map.size);
+  let compareKeys = false;
   for (const [key, value] of map) {
+    if (isComparableKey(key)) compareKeys = true;
     position = writeMapItem(writer, position, key, depth, writeValue);
     position = writeMapItem(writer, position, value, depth, writeValue);
   }
   writer.position = position;
+  if (compareKeys) checkKeys(map, headerOffset);
+}
+
+/** A key a Map can tell apart from another key that CBOR can't: a bigint (1n
+ * and 1 are one CBOR integer) or an object (Map compares those by identity). */
+export const isComparableKey = (key: Value): boolean =&gt; (typeof key === 'object' ? key !== null : typeof key === 'bigint');
+
+/** A Map's keys are distinct JS values, but some may be equal CBOR values:
+ * 1 and 1n, or two equal byte strings, arrays, maps, dates or tags. Written,
+ * they are duplicate keys, which is invalid CBOR (and which decoding
+ * rejects). Text keys can't collide, so they are skipped. Callers run this
+ * only for maps with a comparable key, after writing the entries: the keys
+ * are then known to be acyclic and within the depth limit. (So, like other
+ * errors after sizing, it can leave caller memory partly written.) */
+export function checkKeys(map: ReadonlyMap&lt;Value, Value&gt;, headerOffset: number): void {
+  const identities = createKeyIdentities(true);
+  const seen = new Set&lt;number&gt;();
+  let compared = 0;
+  for (const key of map.keys()) {
+    if (typeof key === 'string') continue;
+    seen.add(identityOf(identities, key));
+    compared++;
+  }
+  if (seen.size !== compared) fail('duplicate-key', headerOffset, 'Duplicate map key');
 }
 
 function writeMapItem(writer: Writer, position: number, item: Value, depth: number, writeValue: WriteValue): number {
@@ -941,8 +972,8 @@ export function write(bytes: Uint8Array, offset: number, value: string): number 
   return offset + actualHeader + byteLength;
 }</code></pre></figure></section>
       <section class="step" data-nodes="optionsWriter" data-bytes="1-3 5-9" data-note="With deterministic: true, entries are ordered by their encoded keys. 62 69 64 sorts before 64 6e 61 6d 65, so &quot;id&quot; stays first and the bytes are the same.">  <h3 id="encode-deterministic">11. Deterministic encoding</h3>
-  <p>With <code>deterministic: true</code>, <code>optionsWriter</code> collects each map's entries and writes them in the order of their encoded keys (RFC 8949 §4.2.1). Two keys that encode to the same bytes, such as <code>1</code> and <code>1n</code> in one <code>Map</code>, are a <code>duplicate-key</code> error.</p>
-<figure class="code" data-source="src/map.ts" data-lines="197-212"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** RFC 8949 §4.2.1: entries ordered by the bytes of their encoded keys.
+  <p>With <code>deterministic: true</code>, <code>optionsWriter</code> collects each map's entries and writes them in the order of their encoded keys (RFC 8949 §4.2.1). Two keys that encode to the same bytes, such as <code>1</code> and <code>1n</code> in one <code>Map</code>, are a <code>duplicate-key</code> error, found here by comparing the sorted encodings.</p>
+<figure class="code" data-source="src/map.ts" data-lines="225-240"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** RFC 8949 §4.2.1: entries ordered by the bytes of their encoded keys.
  * Keys that encode identically are duplicates, which deterministic CBOR forbids. */
 export function writeSortedEntries(writer: Writer, entries: ReadonlyArray&lt;readonly [Value, Value]&gt;, depth: number, writeValue: WriteValue): void {
   const encodedKeys = entries.map(([key]) =&gt; encodeKey(key, depth, writeValue));
@@ -960,7 +991,7 @@ export function writeSortedEntries(writer: Writer, entries: ReadonlyArray&lt;rea
 }</code></pre></figure></section>
       <section class="step" data-nodes="fixed" data-bytes="0-13" data-note="encodeInto measures first. A cheap upper bound is enough if it fits; otherwise the exact 14 bytes are measured before any byte is written.">  <h3 id="encode-caller-memory">12. Caller memory: measure first, never write partially</h3>
   <p><code>encodeInto</code> and <code>write</code> use a fixed writer over the caller's bytes. Scalars check their own size. For anything else, a cheap upper bound is measured first; only if that bound exceeds the free space is the exact size measured, and a <code>capacity</code> error thrown before any byte is written.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="161-177"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Append one item into caller memory. A capacity error never partially
+<figure class="code" data-source="src/codec.ts" data-lines="174-190"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Append one item into caller memory. A capacity error never partially
  * writes: scalars check their own size, everything else is measured first. */
 export function writeBytes(bytes: Uint8Array, offset: number, value: Value, profile: EncodeProfile = DEFAULT_PROFILE): number {
   checkOffset(bytes, offset);
@@ -1043,7 +1074,7 @@ export function binary(bytes: Uint8Array): Binary {
   <p>The comment explains why: building a DataView means reading <code>.buffer</code>, which forces V8 to move a small fresh array's bytes off-heap. The README measures that at about 900 ns per message, more than the encode or decode itself.</p></section>
       <section class="step" data-nodes="readItem" data-bytes="0" data-note="a2 is major type 5, a map, so readItem creates one state for the tree below it.">  <h3 id="decode-read-item">2. <code>readItem()</code>: scalars need no state</h3>
   <p>The top-level reader switches on the major type in the first byte. Integers, simple values, floats, text and byte strings are read straight from <code>(bytes, offset)</code>. Only arrays, maps and tags create a <code>DecodeState</code>, once, for their whole tree. A whole-value read returns the value itself; <code>read</code> returns a <code>[value, nextOffset]</code> pair so callers can walk a sequence.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="272-331"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Top-level dispatch. Scalars, strings and typed arrays are read directly
+<figure class="code" data-source="src/codec.ts" data-lines="285-344"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Top-level dispatch. Scalars, strings and typed arrays are read directly
  * (no state, and no tuple for whole-value reads); containers and other tags
  * create one DecodeState for their tree. */
 function readItem(buffer: Binary, offset: number, options: DecodeOptions | undefined, whole: true): Value;
@@ -1105,7 +1136,7 @@ export function readWhole(buffer: Binary, options?: DecodeOptions): Value {
 }</code></pre></figure></section>
       <section class="step" data-nodes="state" data-bytes="0" data-note="The map declares 2 entries, so 4 items are taken from the budget, and the remaining bytes must hold at least 4.">  <h3 id="decode-create-state">3. <code>createState()</code> and the limits</h3>
   <p>The state record is built once, with its limits already validated. Its item budget starts at the number of bytes left. Every container subtracts its declared item count on entry; since each item needs at least one byte, a valid message can never exceed its own length.</p>
-<figure class="code" data-source="src/state.ts" data-lines="70-106"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** position is immediately after the container's initial byte. */
+<figure class="code" data-source="src/state.ts" data-lines="74-111"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** position is immediately after the container's initial byte. */
 export function createState(bytes: Uint8Array, position: number, options: DecodeOptions | undefined): DecodeState {
   const headerOffset = position - 1;
   const limits = containerLimits(options, headerOffset);
@@ -1118,6 +1149,7 @@ export function createState(bytes: Uint8Array, position: number, options: Decode
     floatView: undefined,
     arena: undefined,
     arenaUsed: 0,
+    keyIdentities: undefined,
     windowStart: 0,
     windowText: '',
     useArena: options?.binaryOwnership === undefined || options.binaryOwnership === 'copy',
@@ -1145,7 +1177,7 @@ export function leaveContainer(state: DecodeState): void {
   <p>The defaults are 1,000,000 elements per array, 1,000,000 entries per map and 128 levels of nesting. Tags count toward depth too, so deep input fails with <code>depth-limit</code> instead of overflowing the stack.</p></section>
       <section class="step" data-nodes="readValue" data-bytes="10-13" data-out="name-value" data-note="63 is not a small integer, so the map loop passes 'Ada' to readValue, which decodes definite text inline.">  <h3 id="decode-read-value">4. <code>readValue()</code>: the nested-item dispatcher</h3>
   <p>Every nested item goes through here. A token below 24 is a small unsigned integer and is its own value, so it returns before the switch. Definite text is decoded inline with no result tuple, and definite byte strings in the default <code>'copy'</code> mode go through <code>Arena.copyByteString</code>.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="206-263"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Read one nested item at the cursor and advance it. */
+<figure class="code" data-source="src/codec.ts" data-lines="219-276"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** Read one nested item at the cursor and advance it. */
 export function readValue(state: DecodeState): Value {
   const bytes = state.bytes;
   let position = state.position;
@@ -1249,7 +1281,7 @@ export function read(state: DecodeState, additionalInfo: number, readValue: Read
 }</code></pre></figure></section>
       <section class="step" data-nodes="map" data-bytes="0 4" data-out="object id-value" data-note="Both keys are text, so the entries go into a plain object. The value 07 is below 24 and is decoded inline in the loop.">  <h3 id="decode-maps">6. The map loop</h3>
   <p>In the default <code>'auto'</code> mode, a map whose keys are all text becomes a plain object. The object loop lives inside <code>MapCodec.read</code> itself rather than a helper, and small unsigned integer values are decoded inline. A <code>__proto__</code> key becomes an own data property through <code>Object.defineProperty</code>: no prototype pollution, and no renaming.</p>
-<figure class="code" data-source="src/map.ts" data-lines="392-406,412-449"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">export function read(state: DecodeState, additionalInfo: number, readValue: ReadValue): Value {
+<figure class="code" data-source="src/map.ts" data-lines="391-405,411-448"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">export function read(state: DecodeState, additionalInfo: number, readValue: ReadValue): Value {
   const bytes = state.bytes;
   const headerOffset = state.position - 1;
   const indefinite = additionalInfo === Info.Indefinite;
@@ -1303,8 +1335,8 @@ export function read(state: DecodeState, additionalInfo: number, readValue: Read
   leaveContainer(state);
   return object;
 }</code></pre></figure>
-  <p>If a non-text key appears, the entries read so far move into a <code>Map</code> and decoding carries on there, keeping their order. Duplicate keys are found by counting once per map rather than checking each key. A <code>Map</code> tells keys such as byte strings and arrays apart by identity, so those are compared as CBOR values: byte strings by their bytes, the rest by a fingerprint built from the decoded value, so decoding never needs the encoder.</p>
-<figure class="code" data-source="src/map.ts" data-lines="266-271,321-342,362-386"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** A duplicate key overwrites an earlier one, leaving fewer distinct keys
+  <p>If a non-text key appears, the entries read so far move into a <code>Map</code> and decoding carries on there, keeping their order. Duplicate keys are found by counting once per map rather than checking each key. A <code>Map</code> tells keys such as byte strings and arrays apart by identity, so those are compared as CBOR values: byte strings by their bytes, the rest by an identity built from the decoded value (<code>key-identity.ts</code>), so decoding never needs the encoder. Every value is interned to a small integer, and a container's identity is made from its children's integers. Containers are remembered for the whole decode, so a key is described once however deeply keys nest inside keys. Describing each key from scratch had cost the size of the key at every level of nesting: a 1 MiB message of maps nested as keys took 11 seconds to decode, and now takes 3 ms.</p>
+<figure class="code" data-source="src/map.ts" data-lines="294-299,320-341,361-385"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** A duplicate key overwrites an earlier one, leaving fewer distinct keys
  * than entries. Counting once is ~4x cheaper than checking each key. */
 function checkDuplicates(state: DecodeState, distinctKeys: number, entries: number, headerOffset: number): void {
   if (state.rejectDuplicateKeys &amp;&amp; distinctKeys !== entries) fail('duplicate-key', headerOffset, 'Duplicate map key');
@@ -1316,21 +1348,21 @@ function checkDuplicates(state: DecodeState, distinctKeys: number, entries: numb
  * arrays, maps, tags, dates) only by identity, so two equal byte strings are
  * two entries. This runs only for maps that have object keys. Byte strings,
  * the common case, are equal when their bytes are; the rest are compared by
- * fingerprint. */
+ * key identity. */
 function checkObjectKeys(state: DecodeState, objectKeys: readonly Value[], headerOffset: number): void {
   if (!state.rejectDuplicateKeys || objectKeys.length &lt; 2) return;
   const byteStrings: Uint8Array[] = [];
-  const fingerprints = new Set&lt;string&gt;();
+  const identities = new Set&lt;number&gt;();
   let otherKeys = 0;
   for (const key of objectKeys) {
     if (key instanceof Uint8Array) {
       byteStrings.push(key);
     } else {
-      fingerprints.add(keyFingerprint(key));
+      identities.add(identityOf(keyIdentitiesOf(state), key));
       otherKeys++;
     }
   }
-  if (hasEqualBytes(byteStrings) || fingerprints.size !== otherKeys) fail('duplicate-key', headerOffset, 'Duplicate map key');
+  if (hasEqualBytes(byteStrings) || identities.size !== otherKeys) fail('duplicate-key', headerOffset, 'Duplicate map key');
 }
 
 // …
@@ -1338,14 +1370,14 @@ function checkObjectKeys(state: DecodeState, objectKeys: readonly Value[], heade
 function readIntoMap(state: DecodeState, map: Map&lt;Value, Value&gt;, index: number, entryCount: number, headerOffset: number, readValue: ReadValue): Map&lt;Value, Value&gt; {
   const bytes = state.bytes;
   let objectKeys: Value[] | undefined;
-  let keysByFingerprint: Map&lt;string, Value&gt; | undefined;
+  let keysByIdentity: Map&lt;number, Value&gt; | undefined;
   for (; moreEntries(state, index, entryCount, headerOffset); index++) {
     readable(bytes, state.position, 1);
     const keyToken = bytes[state.position];
     let key = isDefiniteText(keyToken) ? readTextKey(state, keyToken) : readOtherKey(state, keyToken, readValue);
     if (typeof key === 'object' &amp;&amp; key !== null) {
       if (state.rejectDuplicateKeys) (objectKeys ??= []).push(key);
-      else key = earlierEqualKey(keysByFingerprint ??= new Map(), key);
+      else key = earlierEqualKey(state, keysByIdentity ??= new Map(), key);
     }
     map.set(key, readEntryValue(state, readValue));
   }
@@ -1361,7 +1393,7 @@ function continueAsMap(state: DecodeState, object: Record&lt;string, Value&gt;, 
 }</code></pre></figure></section>
       <section class="step" data-nodes="keys" data-bytes="1-3 5-9" data-out="id-key name-key" data-note="&quot;id&quot; and &quot;name&quot; are longer than one character, so both are looked up in the key cache. A second row would get the same strings back.">  <h3 id="decode-key-cache">7. The decoded-key cache</h3>
   <p>Repeated keys are the norm in CBOR data: a hundred rows share six key names. <code>readTextKey</code> skips the cache for one-character ASCII keys, which V8 already interns, and otherwise asks the cache before decoding.</p>
-<figure class="code" data-source="src/map.ts" data-lines="216-233"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** A definite-length text key: repeated keys come from the key cache. */
+<figure class="code" data-source="src/map.ts" data-lines="244-261"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** A definite-length text key: repeated keys come from the key cache. */
 function readTextKey(state: DecodeState, token: number): string {
   const bytes = state.bytes;
   const keyOffset = state.position;
@@ -1487,7 +1519,7 @@ export function copyByteString(state: DecodeState, start: number, length: number
   <p>BENCHMARK.md records the effect: since 0.6.0 a COSE or WebAuthn message costs about one allocation, which halved the default mode's time on those flows. The trade-off is documented too: one result can keep its siblings' bytes alive. <code>binaryOwnership: 'copy-separate'</code> gives every byte string its own buffer, and <code>'borrow'</code> returns views into the input.</p></section>
       <section class="step" data-nodes="tag" data-bytes="" data-note="There are no tags here.">  <h3 id="decode-tags">10. Tags</h3>
   <p>RFC 8746 typed-array tags read their byte-string content directly into the right typed array. Every other tag decodes its content (counting toward <code>maxDepth</code>), then converts it: a caller's decoder first, then the built-ins for dates, bignums and the self-described marker, otherwise an immutable <code>Tagged</code> value.</p>
-<figure class="code" data-source="src/codec.ts" data-lines="185-204"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** A tag: typed arrays read their byte-string content directly; every other
+<figure class="code" data-source="src/codec.ts" data-lines="198-217"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts">src/codec.ts</a></figcaption><pre><code class="language-ts">/** A tag: typed arrays read their byte-string content directly; every other
  * tag decodes its content (counted toward maxDepth) and then converts it.
  * state.position is just after the tag's initial byte. */
 function readTag(state: DecodeState, additionalInfo: number): Value {
@@ -1507,7 +1539,7 @@ function readTag(state: DecodeState, additionalInfo: number): Value {
   leaveContainer(state);
   return Tag.decodeTag(tag, content, state.options, headerOffset);
 }</code></pre></figure>
-<figure class="code" data-source="src/tag.ts" data-lines="67-92"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/tag.ts">src/tag.ts</a></figcaption><pre><code class="language-ts">/** Checked at the tag's header, before its content is read: a 'reject'
+<figure class="code" data-source="src/tag.ts" data-lines="71-96"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/tag.ts">src/tag.ts</a></figcaption><pre><code class="language-ts">/** Checked at the tag's header, before its content is read: a 'reject'
  * entry, or tag 55799 under unknownTags: 'reject'. */
 export function checkAllowed(options: DecodeOptions | undefined, tag: number, offset: number): void {
   const handling = handlingOf(options, tag);
@@ -1538,11 +1570,11 @@ export function decodeTag(tag: number, content: Value, options: DecodeOptions | 
   <ul>
     <li>Every container's declared length is checked against its limit and the remaining input before anything is allocated.</li>
     <li>The per-decode item budget, bounded by the input length, stops a chain of nested headers from preallocating far more than the message could contain.</li>
-    <li>Deep input fails with <code>depth-limit</code> instead of overflowing the stack. Encoding enforces the same depth limit, which turns cyclic input into a typed error.</li>
-    <li>Duplicate map keys are rejected by default, and invalid UTF-8 is rejected by default.</li>
+    <li>Deep input fails with <code>depth-limit</code> instead of overflowing the stack. Encoding enforces the same depth limit, counting the tags it writes for dates and bignums, which turns cyclic input into a typed error.</li>
+    <li>Duplicate map keys are rejected by default, and invalid UTF-8 is rejected by default. Duplicate detection is linear in the size of the keys, however they nest.</li>
   </ul>
   <p>It is also clear about what this is not: a full memory-budget guarantee. Apply message byte limits at the transport boundary too. The limits are validated once, by a function shared with the streaming scanner so both report the same errors:</p>
-<figure class="code" data-source="src/state.ts" data-lines="47-68"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">function validLimit(value: number | undefined, fallback: number, code: ErrorCode, name: string, offset: number): number {
+<figure class="code" data-source="src/state.ts" data-lines="51-72"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">function validLimit(value: number | undefined, fallback: number, code: ErrorCode, name: string, offset: number): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value &lt; 0) fail(code, offset, `Invalid ${name}`);
   return value;
@@ -1783,7 +1815,7 @@ const NO_BYTES = new Uint8Array(0);
 const SCAN_AHEAD_BYTES = 1024;</code></pre></figure></section>
   <section class="topic">  <h3 id="streaming-scanner">The boundary scanner</h3>
   <p><code>scanItem</code> walks headers only and skips payloads by their declared length. It decodes nothing, allocates nothing and does not recurse: one counter, <code>itemsPending</code>, tracks how many items the current item still needs (an array adds its length, a map twice its entry count, a tag one). Indefinite-length items push the counter onto a small stack until their break.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="53-64"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Resumable boundary scan of one item starting at `start` in `bytes`, of
+<figure class="code" data-source="src/sequence.ts" data-lines="53-70"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Resumable boundary scan of one item starting at `start` in `bytes`, of
  * which `[start, end)` is available. Walks headers only, skipping payloads by
  * their declared length: no decoding, no allocation, no recursion.
  * `position` may run past `end` while a payload is still arriving. */
@@ -1794,9 +1826,15 @@ interface ScanState {
   itemsPending: number;
   /** For each open indefinite-length item, the itemsPending to restore at its break. */
   readonly openIndefinite: number[];
+  /** For each open indefinite-length item, its major type: chunks of a string
+   * must be definite strings of the same type. */
+  readonly openKinds: number[];
+  /** After a deferred fault (see deferToDecoder): bytes of padding the decoder
+   * needs past the item's end. 0 for a complete item. */
+  lookahead: number;
 }</code></pre></figure>
   <p>The scan can stop at any byte and resume later from its saved state, so an item spread over many chunks is scanned once in total. That is what keeps decoding linear in the input whatever the chunking.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="82-140"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Bytes still needed before the scan can continue, or 0 when the item is
+<figure class="code" data-source="src/sequence.ts" data-lines="98-165"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Bytes still needed before the scan can continue, or 0 when the item is
  * complete (its end is then scan.position). Error offsets are relative to `start`. */
 function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState, maxItemBytes: number, limits: ContainerLimits): number {
   while (scan.itemsPending &gt; 0 || scan.openIndefinite.length &gt; 0) {
@@ -1808,26 +1846,35 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
     // Directly inside an open indefinite-length item: its children are not counted.
     const atIndefiniteLevel = scan.itemsPending === 0;
     if (token === Token.Break) {
-      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset);
+      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset + 1);
       scan.itemsPending = scan.openIndefinite.pop()!;
+      scan.openKinds.pop();
       scan.position = headerOffset + 1;
       continue;
     }
+    // Directly inside an indefinite-length string: only definite strings of its type.
+    const openKind = scan.openKinds[scan.openKinds.length - 1];
+    if (atIndefiniteLevel &amp;&amp; openKind &lt;= Major.Text &amp;&amp; (majorType !== openKind || additionalInfo === Info.Indefinite)) {
+      return deferToDecoder(scan, headerOffset + 1);
+    }
     if (additionalInfo === Info.Indefinite) {
-      if (majorType &lt; Major.Bytes || majorType &gt; Major.Map) return deferToDecoder(scan, headerOffset);
+      if (majorType &lt; Major.Bytes || majorType &gt; Major.Map) return deferToDecoder(scan, headerOffset + 1);
       if (!atIndefiniteLevel) scan.itemsPending--;
       scan.openIndefinite.push(scan.itemsPending);
+      scan.openKinds.push(majorType);
       scan.itemsPending = 0;
       scan.position = headerOffset + 1;
     } else {
-      if (additionalInfo &gt; Info.EightBytes) return deferToDecoder(scan, headerOffset); // reserved
+      if (additionalInfo &gt; Info.EightBytes) return deferToDecoder(scan, headerOffset + 1); // reserved
       const headerSize = additionalInfo &lt; 24 ? 1 : 1 + (1 &lt;&lt; (additionalInfo - 24));
       if (headerOffset + headerSize &gt; end) return headerOffset + headerSize - end;
       // Integers, simple values and floats are complete with their header;
       // their values are validated by the decoder, not here.
       const carriesLength = majorType &gt; Major.Negative &amp;&amp; majorType &lt; Major.Simple;
       if (carriesLength &amp;&amp; additionalInfo === Info.EightBytes &amp;&amp; readUint32(bytes, headerOffset + 1) &gt; 0x1fffff) {
-        return deferToDecoder(scan, headerOffset); // a length beyond 2^53
+        // A length beyond 2^53. The decoder reads all 8 argument bytes to
+        // report integer-overflow, so they belong to the item.
+        return deferToDecoder(scan, headerOffset + headerSize);
       }
       scan.position = headerOffset + headerSize;
       if (!atIndefiniteLevel) scan.itemsPending--;
@@ -1855,19 +1902,41 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
   }
   return scan.position &gt; end ? scan.position - end : 0;
 }</code></pre></figure>
-  <p>Two details keep errors identical however the input is chunked. The scanner checks array and map limits in the same order as the decoder, using the same <code>containerLimits</code>. And for any malformed header it calls <code>deferToDecoder</code>, which ends the item just after the bad header so the decoder reads it and reports its own error.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="72-80"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** A malformed header: end the item just after it, so the decoder reads up to
- * this point and reports the error itself. The error is then the same
- * wherever chunk boundaries fall. */
-function deferToDecoder(scan: ScanState, headerOffset: number): number {
-  scan.position = headerOffset + 1;
+  <p>Two details keep errors identical however the input is chunked. The scanner checks array and map limits in the same order as the decoder, using the same <code>containerLimits</code>. And for any malformed header it calls <code>deferToDecoder</code>, which ends the item just after the bad header so the decoder reads it and reports its own error. The decoder checks a container's declared length against the bytes left before reading its items, so <code>decodeScanned</code> gives it a copy padded by one byte per item still pending, as the rest of the stream would have to hold; otherwise <code>83 ff 01 02</code> would be <code>truncated</code> when split after the <code>ff</code> and <code>invalid-header</code> when not. The scanner also checks that an indefinite-length string holds only definite strings of its type. A test of 20,000 random malformed inputs at every chunk size finds no error that depends on where the chunks end.</p>
+<figure class="code" data-source="src/sequence.ts" data-lines="80-96,185-195"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** A malformed header: end the item just after it (`headerEnd`, including any
+ * argument bytes the decoder reads to find the fault), so the decoder reads up
+ * to this point and reports the error itself. Before reading a container's
+ * items, the decoder checks its declared length against the bytes left, so it
+ * is given padding past the end: a byte for every item still pending, which
+ * the rest of the stream would have to hold. The error is then the same
+ * wherever chunk boundaries fall, and however much of the stream has arrived. */
+function deferToDecoder(scan: ScanState, headerEnd: number): number {
+  let pending = scan.itemsPending + scan.openIndefinite.length;
+  for (const saved of scan.openIndefinite) pending += saved;
+  scan.lookahead = pending;
+  scan.position = headerEnd;
   scan.itemsPending = 0;
   scan.openIndefinite.length = 0;
+  scan.openKinds.length = 0;
   return 0;
+}
+
+// …
+
+/** Decode the item the scan just completed, bytes[start, scan.position). A
+ * fault the scanner deferred is read from a copy with the padding it asked
+ * for, so the decoder reaches the fault and reports it. Offsets are
+ * relative to `start`. */
+function decodeScanned(bytes: Uint8Array, start: number): Value {
+  if (scan.lookahead === 0) return readWhole(binary(bytes.subarray(start, scan.position)), options);
+  const padded = new Uint8Array(scan.position - start + scan.lookahead);
+  padded.set(bytes.subarray(start, scan.position));
+  read(binary(padded), 0, options); // throws, at the fault or before it
+  return fail('invalid-header', scan.position - start - 1, 'Malformed CBOR item');
 }</code></pre></figure></section>
   <section class="topic">  <h3 id="streaming-in-chunk">Decoding in place, scanning near the end</h3>
   <p>Within a chunk the decoder calls the ordinary <code>read</code>. Only in the last <code>SCAN_AHEAD_BYTES</code> does it scan first. If a <code>truncated</code> error still escapes the decode, the scan settles whether the item really was cut off.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="209-246"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Decode items in place from the chunk. Only the last item can be cut off
+<figure class="code" data-source="src/sequence.ts" data-lines="246-284"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Decode items in place from the chunk. Only the last item can be cut off
  * by the chunk's end; it then moves to the spanning path. */
 function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value) =&gt; void): void {
   const buffer = binary(chunk);
@@ -1877,6 +1946,7 @@ function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value
       let needed: number;
       try {
         needed = scanItem(chunk, offset, chunk.length, scan, maxItemBytes, limits);
+        if (needed === 0 &amp;&amp; scan.lookahead &gt; 0) decodeScanned(chunk, offset); // a fault: throws
       } catch (error) {
         throw atStreamOffset(error, streamOffset + offset);
       }
@@ -1908,7 +1978,7 @@ function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value
   <p>BENCHMARK.md explains the scan-ahead: exceptions had cost about 3.7 µs per chunk boundary, almost all of it stack-trace capture. With 1 KiB chunks, 100,000 rows took 55 ms before the change and 35 ms after.</p></section>
   <section class="topic">  <h3 id="streaming-assembly">The assembly buffer</h3>
   <p>An item that runs past the end of a chunk is copied into an assembly buffer, a new one for each spanning item, so values that borrow from it stay valid. Each later chunk feeds it in blocks of at least <code>ASSEMBLY_BLOCK</code> bytes until the scan reports the item complete. Then it is decoded once, and normal decoding resumes in the chunk just after the item's end.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="160-207"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">function append(chunk: Uint8Array, start: number, end: number): void {
+<figure class="code" data-source="src/sequence.ts" data-lines="197-244"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">function append(chunk: Uint8Array, start: number, end: number): void {
   const needed = filled + end - start;
   if (assembly === undefined || needed &gt; assembly.length) {
     const larger = new Uint8Array(Math.max(needed, 2 * (assembly?.length ?? 0), ASSEMBLY_BLOCK));
@@ -1938,7 +2008,7 @@ function continueSpanning(chunk: Uint8Array, onValue: (value: Value) =&gt; void)
     let value: Value | undefined;
     try {
       needed = scanItem(assembly!, 0, filled, scan, maxItemBytes, limits);
-      if (needed === 0) value = readWhole(binary(assembly!.subarray(0, scan.position)), options);
+      if (needed === 0) value = decodeScanned(assembly!, 0);
     } catch (error) {
       throw atStreamOffset(error, itemOffset);
     }
@@ -1957,7 +2027,7 @@ function continueSpanning(chunk: Uint8Array, onValue: (value: Value) =&gt; void)
   }
 }</code></pre></figure>
   <p>The decoder's public surface is two methods. A decoder that has thrown stays failed, <code>push</code> after <code>end()</code> or from inside its own callback is a <code>TypeError</code>, and errors carry absolute stream offsets.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="248-276"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">return {
+<figure class="code" data-source="src/sequence.ts" data-lines="286-314"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">return {
   push(chunk, onValue) {
     if (failure !== undefined) throw failure;
     if (ended) throw new TypeError('push() after end()');
@@ -2046,7 +2116,7 @@ export async function* decodeSequence(source: ByteSource, options: SequenceDecod
 }</code></pre></figure>
   <h4 id="streaming-encoding-sequences">Encoding sequences</h4>
   <p>The encoder has two modes. With <code>chunkBytes: 0</code> (the default) each value becomes its own owned chunk, for the lowest latency. With <code>chunkBytes: N</code> values are written straight into a growable chunk, which is emitted once it holds at least N bytes. An unsupported value throws and leaves no partial bytes behind.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="294-326"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">export function createSequenceEncoder(options: SequenceEncodeOptions = {}): SequenceEncoder {
+<figure class="code" data-source="src/sequence.ts" data-lines="332-364"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">export function createSequenceEncoder(options: SequenceEncodeOptions = {}): SequenceEncoder {
   const chunkBytes = options.chunkBytes ?? 0;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes &lt; 0) throw new RangeError('Invalid chunkBytes');
   if (chunkBytes === 0) {
@@ -2247,7 +2317,7 @@ function writeFloat64(bytes: Uint8Array, offset: number, value: number): number 
   <section class="topic">  <h3 id="performance-objects">Objects: enumeration, duplicates, keys</h3>
   <h4 id="performance-for-in">Allocation-free enumeration</h4>
   <p>Object keys are read with <code>for…in</code>, which goes through V8's enum cache with no allocations: about 3× faster than <code>Object.keys</code> plus <code>Object.values</code> (README). An own-property check is added only if <code>Object.prototype</code> has gained enumerable properties, so a polluted prototype never leaks keys.</p>
-<figure class="code" data-source="src/map.ts" data-lines="36-56"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Own enumerable string keys in Object.keys order; undefined values omitted.
+<figure class="code" data-source="src/map.ts" data-lines="37-57"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Own enumerable string keys in Object.keys order; undefined values omitted.
  *
  * Enumeration: `for...in` reads properties through V8's enum cache with no
  * array allocations, ~3x faster than Object.keys + Object.values. For plain
@@ -2459,20 +2529,20 @@ npm test</code></pre></figure></section>
   <header class="chapter-intro">
     <p class="eyebrow">Part 7</p>
     <h2 id="modules-title" data-toc-label="Modules">Module map</h2>
-    <p class="lede">Twenty-three files, one job each. The dependency graph is acyclic: container codecs receive the item dispatcher as a parameter instead of importing it, and no codec depends on the allocation policy.</p>
+    <p class="lede">Twenty-four files, one job each. The dependency graph is acyclic: container codecs receive the item dispatcher as a parameter instead of importing it, and no codec depends on the allocation policy.</p>
   </header>
   <section class="topic">  <h3 id="modules-layers">Layers</h3>
   <p>Each module imports only from its own layer or the layers below. The modules highlighted in blue are the ones the tour spends most time in. Select a module to open its source.</p>
   <figure class="diagram">
     <div class="diagram-scroll">
-<svg viewBox="0 0 880 446" role="group" aria-labelledby="modules-diagram-title"><title id="modules-diagram-title">Modules in src/, by layer; each module links to its source on GitHub</title><defs><marker id="modules-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dg-arrowhead" d="M0 0L10 5L0 10z"/></marker></defs><path class="dg-line" d="M27 18 L27 430" marker-end="url(#modules-arrow)"/><text class="dg-label" x="14" y="223" text-anchor="middle" transform="rotate(-90 14 223)">imports point down</text><rect class="dg-box-muted" x="40" y="10" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="41">Public API</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/index.ts"><title>src/index.ts on GitHub</title><rect class="dg-box" x="230" y="22" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="42" text-anchor="middle">index.ts</text></a><rect class="dg-box-muted" x="40" y="76" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="107">Policies and adapters</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/allocation.ts"><title>src/allocation.ts on GitHub</title><rect class="dg-box-accent" x="230" y="88" width="120" height="30" rx="6"/><text class="dg-title" x="290" y="108" text-anchor="middle">allocation.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts"><title>src/sequence.ts on GitHub</title><rect class="dg-box-accent" x="360" y="88" width="105" height="30" rx="6"/><text class="dg-title" x="412" y="108" text-anchor="middle">sequence.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/stream.ts"><title>src/stream.ts on GitHub</title><rect class="dg-box" x="475" y="88" width="91" height="30" rx="6"/><text class="dg-title" x="520" y="108" text-anchor="middle">stream.ts</text></a><rect class="dg-box-muted" x="40" y="142" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="173">Dispatch</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts"><title>src/codec.ts on GitHub</title><rect class="dg-box-accent" x="230" y="154" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="174" text-anchor="middle">codec.ts</text></a><rect class="dg-box-muted" x="40" y="208" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="239">Containers</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/array.ts"><title>src/array.ts on GitHub</title><rect class="dg-box" x="230" y="220" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="240" text-anchor="middle">array.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts"><title>src/map.ts on GitHub</title><rect class="dg-box" x="323" y="220" width="68" height="30" rx="6"/><text class="dg-title" x="357" y="240" text-anchor="middle">map.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/keys.ts"><title>src/keys.ts on GitHub</title><rect class="dg-box" x="401" y="220" width="76" height="30" rx="6"/><text class="dg-title" x="439" y="240" text-anchor="middle">keys.ts</text></a><rect class="dg-box-muted" x="40" y="274" width="830" height="94" rx="10"/><text class="dg-label-strong" x="60" y="325">Values</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/number.ts"><title>src/number.ts on GitHub</title><rect class="dg-box" x="230" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="276" y="306" text-anchor="middle">number.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/string.ts"><title>src/string.ts on GitHub</title><rect class="dg-box" x="331" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="376" y="306" text-anchor="middle">string.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/simple.ts"><title>src/simple.ts on GitHub</title><rect class="dg-box" x="432" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="478" y="306" text-anchor="middle">simple.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/tag.ts"><title>src/tag.ts on GitHub</title><rect class="dg-box" x="533" y="286" width="68" height="30" rx="6"/><text class="dg-title" x="567" y="306" text-anchor="middle">tag.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/bignum.ts"><title>src/bignum.ts on GitHub</title><rect class="dg-box" x="611" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="656" y="306" text-anchor="middle">bignum.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/indefinite.ts"><title>src/indefinite.ts on GitHub</title><rect class="dg-box" x="230" y="326" width="120" height="30" rx="6"/><text class="dg-title" x="290" y="346" text-anchor="middle">indefinite.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/typed-array.ts"><title>src/typed-array.ts on GitHub</title><rect class="dg-box" x="360" y="326" width="128" height="30" rx="6"/><text class="dg-title" x="424" y="346" text-anchor="middle">typed-array.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/scalar.ts"><title>src/scalar.ts on GitHub</title><rect class="dg-box" x="498" y="326" width="91" height="30" rx="6"/><text class="dg-title" x="544" y="346" text-anchor="middle">scalar.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/arena.ts"><title>src/arena.ts on GitHub</title><rect class="dg-box" x="599" y="326" width="83" height="30" rx="6"/><text class="dg-title" x="640" y="346" text-anchor="middle">arena.ts</text></a><rect class="dg-box-muted" x="40" y="380" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="411">Foundation</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/header.ts"><title>src/header.ts on GitHub</title><rect class="dg-box-accent" x="230" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="276" y="412" text-anchor="middle">header.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/binary.ts"><title>src/binary.ts on GitHub</title><rect class="dg-box" x="331" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="376" y="412" text-anchor="middle">binary.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/writer.ts"><title>src/writer.ts on GitHub</title><rect class="dg-box-accent" x="432" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="478" y="412" text-anchor="middle">writer.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts"><title>src/state.ts on GitHub</title><rect class="dg-box-accent" x="533" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="574" y="412" text-anchor="middle">state.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/error.ts"><title>src/error.ts on GitHub</title><rect class="dg-box" x="626" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="668" y="412" text-anchor="middle">error.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/types.ts"><title>src/types.ts on GitHub</title><rect class="dg-box" x="719" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="760" y="412" text-anchor="middle">types.ts</text></a></svg>
+<svg viewBox="0 0 880 446" role="group" aria-labelledby="modules-diagram-title"><title id="modules-diagram-title">Modules in src/, by layer; each module links to its source on GitHub</title><defs><marker id="modules-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dg-arrowhead" d="M0 0L10 5L0 10z"/></marker></defs><path class="dg-line" d="M27 18 L27 430" marker-end="url(#modules-arrow)"/><text class="dg-label" x="14" y="223" text-anchor="middle" transform="rotate(-90 14 223)">imports point down</text><rect class="dg-box-muted" x="40" y="10" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="41">Public API</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/index.ts"><title>src/index.ts on GitHub</title><rect class="dg-box" x="230" y="22" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="42" text-anchor="middle">index.ts</text></a><rect class="dg-box-muted" x="40" y="76" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="107">Policies and adapters</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/allocation.ts"><title>src/allocation.ts on GitHub</title><rect class="dg-box-accent" x="230" y="88" width="120" height="30" rx="6"/><text class="dg-title" x="290" y="108" text-anchor="middle">allocation.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts"><title>src/sequence.ts on GitHub</title><rect class="dg-box-accent" x="360" y="88" width="105" height="30" rx="6"/><text class="dg-title" x="412" y="108" text-anchor="middle">sequence.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/stream.ts"><title>src/stream.ts on GitHub</title><rect class="dg-box" x="475" y="88" width="91" height="30" rx="6"/><text class="dg-title" x="520" y="108" text-anchor="middle">stream.ts</text></a><rect class="dg-box-muted" x="40" y="142" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="173">Dispatch</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/codec.ts"><title>src/codec.ts on GitHub</title><rect class="dg-box-accent" x="230" y="154" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="174" text-anchor="middle">codec.ts</text></a><rect class="dg-box-muted" x="40" y="208" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="239">Containers</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/array.ts"><title>src/array.ts on GitHub</title><rect class="dg-box" x="230" y="220" width="83" height="30" rx="6"/><text class="dg-title" x="272" y="240" text-anchor="middle">array.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts"><title>src/map.ts on GitHub</title><rect class="dg-box" x="323" y="220" width="68" height="30" rx="6"/><text class="dg-title" x="357" y="240" text-anchor="middle">map.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/keys.ts"><title>src/keys.ts on GitHub</title><rect class="dg-box" x="401" y="220" width="76" height="30" rx="6"/><text class="dg-title" x="439" y="240" text-anchor="middle">keys.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/key-identity.ts"><title>src/key-identity.ts on GitHub</title><rect class="dg-box" x="487" y="220" width="139" height="30" rx="6"/><text class="dg-title" x="557" y="240" text-anchor="middle">key-identity.ts</text></a><rect class="dg-box-muted" x="40" y="274" width="830" height="94" rx="10"/><text class="dg-label-strong" x="60" y="325">Values</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/number.ts"><title>src/number.ts on GitHub</title><rect class="dg-box" x="230" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="276" y="306" text-anchor="middle">number.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/string.ts"><title>src/string.ts on GitHub</title><rect class="dg-box" x="331" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="376" y="306" text-anchor="middle">string.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/simple.ts"><title>src/simple.ts on GitHub</title><rect class="dg-box" x="432" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="478" y="306" text-anchor="middle">simple.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/tag.ts"><title>src/tag.ts on GitHub</title><rect class="dg-box" x="533" y="286" width="68" height="30" rx="6"/><text class="dg-title" x="567" y="306" text-anchor="middle">tag.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/bignum.ts"><title>src/bignum.ts on GitHub</title><rect class="dg-box" x="611" y="286" width="91" height="30" rx="6"/><text class="dg-title" x="656" y="306" text-anchor="middle">bignum.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/indefinite.ts"><title>src/indefinite.ts on GitHub</title><rect class="dg-box" x="230" y="326" width="120" height="30" rx="6"/><text class="dg-title" x="290" y="346" text-anchor="middle">indefinite.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/typed-array.ts"><title>src/typed-array.ts on GitHub</title><rect class="dg-box" x="360" y="326" width="128" height="30" rx="6"/><text class="dg-title" x="424" y="346" text-anchor="middle">typed-array.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/scalar.ts"><title>src/scalar.ts on GitHub</title><rect class="dg-box" x="498" y="326" width="91" height="30" rx="6"/><text class="dg-title" x="544" y="346" text-anchor="middle">scalar.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/arena.ts"><title>src/arena.ts on GitHub</title><rect class="dg-box" x="599" y="326" width="83" height="30" rx="6"/><text class="dg-title" x="640" y="346" text-anchor="middle">arena.ts</text></a><rect class="dg-box-muted" x="40" y="380" width="830" height="54" rx="10"/><text class="dg-label-strong" x="60" y="411">Foundation</text><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/header.ts"><title>src/header.ts on GitHub</title><rect class="dg-box-accent" x="230" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="276" y="412" text-anchor="middle">header.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/binary.ts"><title>src/binary.ts on GitHub</title><rect class="dg-box" x="331" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="376" y="412" text-anchor="middle">binary.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/writer.ts"><title>src/writer.ts on GitHub</title><rect class="dg-box-accent" x="432" y="392" width="91" height="30" rx="6"/><text class="dg-title" x="478" y="412" text-anchor="middle">writer.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts"><title>src/state.ts on GitHub</title><rect class="dg-box-accent" x="533" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="574" y="412" text-anchor="middle">state.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/error.ts"><title>src/error.ts on GitHub</title><rect class="dg-box" x="626" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="668" y="412" text-anchor="middle">error.ts</text></a><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/types.ts"><title>src/types.ts on GitHub</title><rect class="dg-box" x="719" y="392" width="83" height="30" rx="6"/><text class="dg-title" x="760" y="412" text-anchor="middle">types.ts</text></a></svg>
 
     </div>
     <p class="scroll-hint">Scroll sideways to see the whole diagram.</p>
     <figcaption>Imports point down the layers, or across within one (for example <code>sequence.ts</code> uses <code>allocation.ts</code>'s <code>encode</code>, and <code>map.ts</code> uses <code>keys.ts</code>). Nothing below <code>codec.ts</code> imports it: <code>array.ts</code> and <code>map.ts</code> receive <code>readValue</code> and <code>writeValue</code> as arguments.</figcaption>
   </figure>
   <p>That last point is visible in the signatures. The dispatcher types are declared next to the state they act on:</p>
-<figure class="code" data-source="src/state.ts" data-lines="108-109"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** The item dispatcher, passed to container codecs so they need not import it. */
+<figure class="code" data-source="src/state.ts" data-lines="113-114"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/state.ts">src/state.ts</a></figcaption><pre><code class="language-ts">/** The item dispatcher, passed to container codecs so they need not import it. */
 export type ReadValue = (state: DecodeState) =&gt; Value;</code></pre></figure>
 <figure class="code" data-source="src/writer.ts" data-lines="55-58"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/writer.ts">src/writer.ts</a></figcaption><pre><code class="language-ts">/** Dispatchers passed to container codecs so they need not import codec.ts.
  * depth is the nesting level of the value's container. */
@@ -2495,6 +2565,7 @@ export type MeasureValue = (value: Value, upper: boolean, depth: number, shortes
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/array.ts">array.ts</a></th><td>Arrays: hot loops with a local cursor and inline scalars, in both directions; nested items through the dispatcher.</td><td><a href="#encode-arrays">Encode</a>, <a href="#decode-arrays">Decode</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">map.ts</a></th><td>Plain objects and <code>Map</code>: enumeration, key writing, decode modes, duplicate detection, sorted entries for deterministic encoding, and <code>__proto__</code> safety.</td><td><a href="#encode-objects">Encode</a>, <a href="#decode-maps">Decode</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/keys.ts">keys.ts</a></th><td>The decoded-key cache: 1,024 slots for keys of up to 32 bytes, confirmed byte for byte.</td><td><a href="#decode-key-cache">Decode</a></td></tr>
+        <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/key-identity.ts">key-identity.ts</a></th><td>Map keys compared as CBOR values, for duplicate detection on decode and encode: every value interned once, so the check is linear however keys nest.</td><td><a href="#decode-maps">Decode</a></td></tr>
         <tr class="group-row"><th scope="rowgroup" colspan="3">Values</th></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/number.ts">number.ts</a></th><td>Integers and floats: preferred widths, shortest floats, and float conversion through a scratch array instead of a DataView.</td><td><a href="#encode-scalars">Encode</a>, <a href="#performance-no-dataview">Performance</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/string.ts">string.ts</a></th><td>UTF-8: sizing, single-pass writes with a back-patched header, short ASCII and short UTF-8 decode paths, strict <code>TextDecoder</code> fallback.</td><td><a href="#encode-strings">Encode</a>, <a href="#decode-text">Decode</a></td></tr>
