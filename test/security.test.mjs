@@ -85,6 +85,29 @@ test('object keys are compared as CBOR values at any depth', () => {
   }
 });
 
+test('an integer key and a bignum of the same value are one key', () => {
+  // RFC 8949 §3.4.3: a bignum is the integer it stands for. Bignums decode as
+  // that integer would, so as keys they meet the same key.
+  for (const wire of [
+    'a2 01 6161 c24101 6162',                         // 1 and 2(h'01')
+    'a2 20 6161 c34100 6162',                         // -1 and 3(h'00')
+    'a2 00 6161 c240 6162',                           // 0 and 2(h'')
+    'a2 1b001fffffffffffff 6161 c2471fffffffffffff 6162', // 2^53-1
+    'a2 1b0020000000000000 6161 c24720000000000000 6162', // 2^53, a bigint either way
+    'bf 01 6161 c2420001 6162 ff',                    // indefinite, with a leading zero byte
+  ]) {
+    const bytes = hex(wire.replace(/ /g, ''));
+    assert.throws(() => decode(bytes), error('duplicate-key'), wire);
+    const merged = decode(bytes, { duplicateKeys: 'last-wins' });
+    assert.equal(merged.size, 1, wire);
+    assert.deepEqual([...merged.values()], ['b'], wire);
+    // What decodes, encodes back.
+    assert.deepEqual(decode(encode(merged)), merged);
+  }
+  // A COSE label written as a bignum is the label.
+  assert.deepEqual(decode(hex('a101c34106'), { maps: 'map' }), new Map([[1, -7]]));
+});
+
 test('a Node Buffer is read as a plain view: results never share its memory', () => {
   // Buffer.prototype.slice returns a view, not a copy. Reading through it, a
   // reused receive buffer changed decoded byte strings and the cached map keys.

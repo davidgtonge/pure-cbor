@@ -53,7 +53,16 @@ test('bigint: 64-bit integers, bignums, and the safe-integer boundary', () => {
     assert.equal(BigInt(decoded), value);
   }
   assert.equal(decode(hex('1b001fffffffffffff')), Number.MAX_SAFE_INTEGER);
-  assert.equal(decode(hex('c240')), 0n);
+  // A bignum is the integer it stands for, decoded as that integer would be:
+  // a number when safe, otherwise a bigint.
+  assert.equal(decode(hex('c240')), 0);
+  assert.equal(decode(hex('c24101')), 1);
+  assert.equal(decode(hex('c3420000')), -1);
+  assert.equal(decode(hex('c2471fffffffffffff')), Number.MAX_SAFE_INTEGER);
+  assert.equal(decode(hex('c34720000000000000')), -(2n ** 53n) - 1n);
+  assert.equal(decode(hex('c3471ffffffffffffe')), -Number.MAX_SAFE_INTEGER);
+  assert.equal(decode(hex('c3471fffffffffffff')), -(2n ** 53n));
+  assert.equal(decode(hex('c24720000000000000')), 2n ** 53n);
   assert.throws(() => decode(hex('c201')), error('invalid-tag-content'));
   assert.deepEqual(decode(encode([1n, 2n ** 70n, { big: -(2n ** 70n) }])), [1, 2n ** 70n, { big: -(2n ** 70n) }]);
 });

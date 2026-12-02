@@ -56,11 +56,15 @@ export function write(bytes: Uint8Array, offset: number, value: bigint): number 
   return payloadStart + magnitude.length;
 }
 
-/** Tag 2/3 content (a byte string) to a bigint. */
-export function fromBignum(content: unknown, negative: boolean, offset: number): bigint {
+/** Tag 2/3 content (a byte string) to the integer it stands for, decoded as
+ * a plain integer would be: a number when safe, otherwise a bigint. A bignum
+ * equals the integer of the same value (RFC 8949 §3.4.3), so `c2 41 01` is the
+ * number 1, and as a map key it is the same key as `01`. */
+export function fromBignum(content: unknown, negative: boolean, offset: number): number | bigint {
   if (!(content instanceof Uint8Array)) fail('invalid-tag-content', offset, 'Bignum content must be a byte string');
   let hex = '';
   for (let index = 0; index < content.length; index++) hex += content[index].toString(16).padStart(2, '0');
   const magnitude = hex === '' ? 0n : BigInt(`0x${hex}`);
-  return negative ? -1n - magnitude : magnitude;
+  const value = negative ? -1n - magnitude : magnitude;
+  return value >= -MAX_SAFE && value <= MAX_SAFE ? Number(value) : value;
 }
