@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import {
   binary, encode, decode, encodeInto, read, encodedSize, maxEncodedSize,
   createSlabEncoder, createSequenceEncoder, tryDecode, tagged, CborError,
@@ -317,4 +318,9 @@ test('dates and bignums count toward the depth limit, as the decoder counts them
   }
   // A 64-bit bigint is a plain integer: no tag, so no level.
   assert.deepEqual(decode(encode(nestAround(2n ** 63n, 128))), nestAround(2n ** 63n, 128));
+});
+
+test('require() loads the package', { skip: !process.features.require_module }, () => {
+  const cbor = createRequire(import.meta.url)('pure-cbor');
+  assert.deepEqual(cbor.decode(cbor.encode({ a: [1, 'x'] })), { a: [1, 'x'] });
 });
