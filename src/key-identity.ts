@@ -34,8 +34,8 @@ export interface KeyIdentities {
   /** Keys being encoded, compared as the CBOR they are written as: a string
    * as its UTF-8 (lone surrogates as U+FFFD), a Date as tag 1 of its seconds,
    * a typed array as its tag over its bytes, a tag 2 or 3 bignum as the
-   * integer it stands for, and plain-object properties set to undefined
-   * omitted. Decoded keys are compared as the values they decoded to (and a
+   * integer it stands for, tag 55799 as what it encloses, and plain-object
+   * properties set to undefined omitted. Decoded keys are compared as the values they decoded to (and a
    * decoded object can hold undefined, f7, as a value). */
   readonly encoding: boolean;
 }
@@ -71,7 +71,11 @@ export function identityOf(identities: KeyIdentities, value: Value): number {
   if (value === null) return intern(identities, 'N');
   const remembered = identities.ofObject.get(value);
   if (remembered !== undefined) return remembered;
-  const id = intern(identities, describeObject(identities, value));
+  // Tag 55799 (self-described CBOR) leaves the meaning of what it encloses
+  // unchanged (RFC 8949 §3.4.6), and decoding drops it.
+  const id = identities.encoding && Tag.isTagged(value) && value.tag === Tag.SELF_DESCRIBED
+    ? identityOf(identities, value.value)
+    : intern(identities, describeObject(identities, value));
   identities.ofObject.set(value, id);
   return id;
 }

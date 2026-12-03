@@ -306,6 +306,9 @@ test('encoding a Map whose keys are equal CBOR values is a duplicate-key error',
     [1, tagged(2, hex('01'))], [-1, tagged(3, hex('0000'))], [[2n ** 64n], [tagged(2, hex('00010000000000000000'))]],
     // Text with lone surrogates: each is written as U+FFFD.
     ['\uD800', '\uDFFF'], ['\uFFFD', '\uDC00'], [['a\uD800'], ['a\uDBFF']],
+    // Tag 55799 leaves what it encloses unchanged (RFC 8949 §3.4.6), and decoding drops it.
+    [1, tagged(55799, 1)], ['a', tagged(55799, 'a')], [[1], tagged(55799, [tagged(55799, 1n)])],
+    [1, tagged(55799, tagged(2, hex('01')))],
   ];
   for (const [first, second] of duplicates) {
     const map = new Map([[first, 'a'], [second, 'b']]);
