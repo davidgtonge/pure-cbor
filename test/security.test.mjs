@@ -108,6 +108,31 @@ test('an integer key and a bignum of the same value are one key', () => {
   assert.deepEqual(decode(hex('a101c34106'), { maps: 'map' }), new Map([[1, -7]]));
 });
 
+test('bignums decode and encode close to the cost of BigInt itself', () => {
+  // Building hex a call per byte made a 4 MiB bignum take 0.8 s to decode,
+  // 70x as long as BigInt() parsing the same hex (now about 3x; encoding,
+  // about 6x toString(16)). Timed against BigInt, so a busy machine slows both.
+  const size = 4 << 20;
+  const wire = new Uint8Array(size + 6);
+  wire.set([0xc2, 0x5a, (size >>> 24) & 255, (size >>> 16) & 255, (size >>> 8) & 255, size & 255]);
+  wire.fill(0xab, 6);
+  const fastest = run => Math.min(...Array.from({ length: 3 }, () => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  }));
+  const hex = 'ab'.repeat(size);
+  const reference = BigInt(`0x${hex}`);
+  const value = decode(wire);
+  assert.equal(value, reference);
+  assert.deepEqual(encode(value), wire);
+  const ratios = {
+    decode: fastest(() => decode(wire)) / fastest(() => BigInt(`0x${hex}`)),
+    encode: fastest(() => encode(value)) / fastest(() => reference.toString(16)),
+  };
+  assert.ok(ratios.decode < 20 && ratios.encode < 20, JSON.stringify(ratios));
+});
+
 test('a Node Buffer is read as a plain view: results never share its memory', () => {
   // Buffer.prototype.slice returns a view, not a copy. Reading through it, a
   // reused receive buffer changed decoded byte strings and the cached map keys.

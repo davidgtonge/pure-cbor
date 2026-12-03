@@ -63,6 +63,16 @@ test('bigint: 64-bit integers, bignums, and the safe-integer boundary', () => {
   assert.equal(decode(hex('c3471ffffffffffffe')), -Number.MAX_SAFE_INTEGER);
   assert.equal(decode(hex('c3471fffffffffffff')), -(2n ** 53n));
   assert.equal(decode(hex('c24720000000000000')), 2n ** 53n);
+  // Long bignums, odd and even hex lengths, against BigInt's own arithmetic.
+  for (const value of [2n ** 64n, 2n ** 68n - 1n, 16n ** 40n, 3n ** 1000n, -(7n ** 777n), 2n ** 8191n + 12345n]) {
+    const wire = encode(value);
+    assert.equal(decode(wire), value);
+    assert.equal(wire.length, encodedSize(value));
+    const magnitude = value < 0n ? -1n - value : value;
+    const content = decode(wire, { tags: { 2: 'tagged', 3: 'tagged' } }).value;
+    assert.equal(BigInt(`0x${toHex(content)}`), magnitude);
+    assert.notEqual(content[0], 0); // no leading zero byte
+  }
   assert.throws(() => decode(hex('c201')), error('invalid-tag-content'));
   assert.deepEqual(decode(encode([1n, 2n ** 70n, { big: -(2n ** 70n) }])), [1, 2n ** 70n, { big: -(2n ** 70n) }]);
 });
