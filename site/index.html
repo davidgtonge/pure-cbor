@@ -903,7 +903,7 @@ function writeKey(writer: Writer, position: number, key: string): number {
 }</code></pre></figure></section>
       <section class="step" data-nodes="map" data-bytes="" data-note="A plain object is not a Map, so this path is not taken here. A COSE key would take it.">  <h3 id="encode-maps">9. <code>Map</code>: any keys, inline COSE shapes</h3>
   <p>A <code>Map</code> knows its size up front, so its header is written first. Keys and values share one helper with inline paths for the shapes COSE uses: integer and short text keys, and byte-string and scalar values.</p>
-  <p>A <code>Map</code> can hold keys that are different in JavaScript but written as the same CBOR value: <code>1</code> and <code>1n</code>; two byte strings, arrays or dates that are equal but not the same object; a <code>Date</code> and <code>tagged(1, its seconds)</code>; or an integer and a bignum tag of the same value, which RFC 8949 §3.4.3 makes one integer. Written as they are, they would be duplicate keys, which is invalid CBOR. So a map with a bigint or object key, or one whose writing moved the lone-surrogate count, has its keys compared as the CBOR they are written as (see <a href="#decode-maps">duplicate detection on decode</a>), and a repeat is a <code>duplicate-key</code> error. The loop only notes whether such a key appeared, so integer- and text-keyed maps, the COSE shapes, pay nothing more.</p>
+  <p>A <code>Map</code> can hold keys that are different in JavaScript but written as the same CBOR value: <code>1</code> and <code>1n</code>; two byte strings, arrays or dates that are equal but not the same object; a <code>Date</code> and <code>tagged(1, its seconds)</code>; an integer and a bignum tag of the same value, which RFC 8949 §3.4.3 makes one integer; or a value and the same value in tag 55799, which leaves what it encloses unchanged (§3.4.6) and which decoding drops. Written as they are, they would be duplicate keys, which is invalid CBOR. So a map with a bigint or object key, or one whose writing moved the lone-surrogate count, has its keys compared as the CBOR they are written as (see <a href="#decode-maps">duplicate detection on decode</a>), and a repeat is a <code>duplicate-key</code> error. The loop only notes whether such a key appeared, so integer- and text-keyed maps, the COSE shapes, pay nothing more.</p>
 <figure class="code" data-source="src/map.ts" data-lines="141-195"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/map.ts">src/map.ts</a></figcaption><pre><code class="language-ts">/** Any key types, in insertion order; undefined values are written (f7).
  * A local cursor with inline paths for the common COSE shapes (integer and
  * short text keys, byte-string and scalar values); anything else goes through
@@ -1834,18 +1834,17 @@ export function containerLimits(options: DecodeOptions | undefined, offset: numb
     <figcaption>Shaded: the last <code>SCAN_AHEAD_BYTES</code> (1 KiB) of each chunk, where an item's boundary is checked before it is decoded. Orange: an item cut by the chunk's end, gathered into the assembly buffer.</figcaption>
   </figure>
   <p>Three constants govern this, each commented with its reason:</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="18-26"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">const DEFAULT_MAX_ITEM_BYTES = 16 * 1024 * 1024;
+<figure class="code" data-source="src/sequence.ts" data-lines="18-25"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">const DEFAULT_MAX_ITEM_BYTES = 16 * 1024 * 1024;
 /** While assembling an item that spans chunks, copy at least this much of each
  * new chunk at a time: few copies, and little copied past the item's end. */
 const ASSEMBLY_BLOCK = 4096;
-const NO_BYTES = new Uint8Array(0);
 /** Near the end of a chunk, check an item's boundary with the scanner before
  * decoding it. A cut-off item is then detected without an exception, whose
  * stack-trace capture measured ~3.7 µs per chunk boundary. */
 const SCAN_AHEAD_BYTES = 1024;</code></pre></figure></section>
   <section class="topic">  <h3 id="streaming-scanner">The boundary scanner</h3>
   <p><code>scanItem</code> walks headers only and skips payloads by their declared length. It decodes nothing and does not recurse. A stack, <code>open</code>, holds one entry per open container: the items a definite array, map or tag still expects (its length, twice its entry count, or one), or a marker for an indefinite-length item awaiting its break. Arrays, maps and tags count toward <code>maxDepth</code> as in the decoder, so the stack never holds more than <code>maxDepth</code> entries: at a container one level too deep, the scan hands the item to the decoder, which reports <code>depth-limit</code>. A typed-array tag, whose content the decoder reads directly, adds no level. Before this, the scanner kept no depth, and 8 MiB of nested <code>9f</code> in small chunks was buffered, holding about 150 MiB of heap, before <code>maxItemBytes</code> stopped it.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="55-74"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Resumable boundary scan of one item starting at `start` in `bytes`, of
+<figure class="code" data-source="src/sequence.ts" data-lines="54-86"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Resumable boundary scan of one item starting at `start` in `bytes`, of
  * which `[start, end)` is available. Walks headers only, skipping payloads by
  * their declared length: no decoding, no recursion, and one stack entry per
  * open container, so at most maxDepth of them.
@@ -1861,13 +1860,27 @@ interface ScanState {
   /** Bytes still needed at the least: one for every expected item, and one for
    * every open indefinite-length item's break. */
   pending: number;
-  /** After a deferred fault (see deferToDecoder): bytes of padding the decoder
-   * needs past the item's end. 0 for a complete item. */
-  lookahead: number;
-}</code></pre></figure>
+  /** How the scanned bytes, `[start, position)`, are judged (see Verdict). */
+  verdict: number;
+  /** Zero bytes the decoder is given past position (see overLimit). */
+  padding: number;
+}
+
+/** What the decoder makes of the scanned bytes. An item is judged as decode()
+ * judges its first maxItemBytes bytes, so the error is the same wherever chunk
+ * boundaries fall: */
+const Verdict = {
+  /** A whole item, within maxItemBytes: decode it. */
+  Complete: 0,
+  /** A malformed header, or a container too deep: decoding reports the error. */
+  Fault: 1,
+  /** More than maxItemBytes: item-limit, unless decoding finds an error first. */
+  OverLimit: 2,
+} as const;</code></pre></figure>
   <p>The scan can stop at any byte and resume later from its saved state, so an item spread over many chunks is scanned once in total. That is what keeps decoding linear in the input whatever the chunking.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="100-201"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Bytes still needed before the scan can continue, or 0 when the item is
- * complete (its end is then scan.position). Error offsets are relative to `start`. */
+<figure class="code" data-source="src/sequence.ts" data-lines="136-243"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Bytes still needed before the scan can continue, or 0 when the item can be
+ * judged (from `[start, scan.position)`, by scan.verdict). Error offsets are
+ * relative to `start`. */
 function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState, maxItemBytes: number, limits: ContainerLimits, options: DecodeOptions): number {
   const open = scan.open;
   for (;;) {
@@ -1884,10 +1897,11 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
     const token = bytes[headerOffset];
     const additionalInfo = token &amp; 31;
     const majorType = token &gt;&gt;&gt; 5;
+    const pendingBefore = scan.pending;
     // Directly inside an open indefinite-length item: its children are not counted.
     const atIndefiniteLevel = innermost &lt; 0;
     if (token === Token.Break) {
-      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset + 1);
+      if (!atIndefiniteLevel) return deferToDecoder(scan, headerOffset + 1, start, end, maxItemBytes);
       open.pop();
       scan.pending--;
       scan.position = headerOffset + 1;
@@ -1896,20 +1910,20 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
     // Directly inside an indefinite-length string: only definite strings of its type.
     const openKind = -1 - innermost;
     if (atIndefiniteLevel &amp;&amp; openKind &lt;= Major.Text &amp;&amp; (majorType !== openKind || additionalInfo === Info.Indefinite)) {
-      return deferToDecoder(scan, headerOffset + 1);
+      return deferToDecoder(scan, headerOffset + 1, start, end, maxItemBytes);
     }
     // The decoder rejects an array, map or tag this deep, from its header
     // (after the checks before it, which the scan makes in the same order).
     const atDepthLimit = open.length &gt; limits.maxDepth;
     let declared = 0; // items of a container opened here
+    let headerEnd = headerOffset + 1;
     if (additionalInfo === Info.Indefinite) {
-      if (majorType &lt; Major.Bytes || majorType &gt; Major.Map) return deferToDecoder(scan, headerOffset + 1);
-      if (majorType &gt;= Major.Array &amp;&amp; atDepthLimit) return deferToDecoder(scan, headerOffset + 1);
-      scan.position = headerOffset + 1;
+      if (majorType &lt; Major.Bytes || majorType &gt; Major.Map) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
+      if (majorType &gt;= Major.Array &amp;&amp; atDepthLimit) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
+      scan.position = headerEnd;
     } else {
-      if (additionalInfo &gt; Info.EightBytes) return deferToDecoder(scan, headerOffset + 1); // reserved
-      const headerSize = additionalInfo &lt; 24 ? 1 : 1 + (1 &lt;&lt; (additionalInfo - 24));
-      const headerEnd = headerOffset + headerSize;
+      if (additionalInfo &gt; Info.EightBytes) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes); // reserved
+      headerEnd = headerOffset + (additionalInfo &lt; 24 ? 1 : 1 + (1 &lt;&lt; (additionalInfo - 24)));
       if (headerEnd &gt; end) return headerEnd - end;
       // Integers, simple values and floats are complete with their header;
       // their values are validated by the decoder, not here.
@@ -1917,7 +1931,7 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
       if (carriesLength &amp;&amp; additionalInfo === Info.EightBytes &amp;&amp; readUint32(bytes, headerOffset + 1) &gt; 0x1fffff) {
         // A length beyond 2^53. The decoder reads all 8 argument bytes to
         // report integer-overflow, so they belong to the item.
-        return deferToDecoder(scan, headerEnd);
+        return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
       }
       scan.position = headerEnd;
       if (carriesLength) {
@@ -1928,11 +1942,11 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
           // Same limit checks, in the same order, as the decoder: the error does
           // not depend on where chunk boundaries fall.
           if (argument &gt; limits.maxArrayLength) fail('array-limit', headerOffset - start, 'Array exceeds maxArrayLength');
-          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
           declared = argument;
         } else if (majorType === Major.Map) {
           if (argument &gt; limits.maxMapEntries) fail('map-limit', headerOffset - start, 'Map exceeds maxMapEntries');
-          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
           declared = 2 * argument;
         } else if (TypedArrayCodec.isTypedArrayTag(argument) &amp;&amp; Tag.handlingOf(options, argument) === undefined) {
           // The decoder reads a typed-array tag's content itself: a definite
@@ -1943,10 +1957,12 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
             return headerEnd - end + 1;
           }
           const content = bytes[headerEnd];
-          if (content &gt;&gt;&gt; 5 !== Major.Bytes || (content &amp; 31) === Info.Indefinite) return deferToDecoder(scan, headerEnd + 1);
+          if (content &gt;&gt;&gt; 5 !== Major.Bytes || (content &amp; 31) === Info.Indefinite) {
+            return deferToDecoder(scan, headerEnd + 1, start, end, maxItemBytes);
+          }
           continue;
         } else { // any other tag
-          if (atDepthLimit) return deferToDecoder(scan, headerEnd);
+          if (atDepthLimit) return deferToDecoder(scan, headerEnd, start, end, maxItemBytes);
           declared = 1; // its content
         }
       }
@@ -1963,78 +1979,148 @@ function scanItem(bytes: Uint8Array, start: number, end: number, scan: ScanState
       scan.pending += declared;
     }
     if (scan.position - start + scan.pending &gt; maxItemBytes) {
-      fail('item-limit', 0, 'Item exceeds maxItemBytes');
+      // What this header alone needs: its payload, or a byte per item it declares.
+      const ownEnd = Math.max(scan.position, headerEnd + declared);
+      return overLimit(scan, start, end, maxItemBytes, headerEnd, pendingBefore, ownEnd);
     }
   }
   return scan.position &gt; end ? scan.position - end : 0;
 }</code></pre></figure>
-  <p>Two details keep errors identical however the input is chunked. The scanner checks array and map limits in the same order as the decoder, using the same <code>containerLimits</code>. And for any malformed header, or a container one level too deep, it calls <code>deferToDecoder</code>, which ends the item just after that header so the decoder reads it and reports its own error. The decoder checks a container's declared length against the bytes left before reading its items, so <code>decodeScanned</code> gives it a copy padded by one byte per item still pending, as the rest of the stream would have to hold; otherwise <code>83 ff 01 02</code> would be <code>truncated</code> when split after the <code>ff</code> and <code>invalid-header</code> when not. The scanner also checks that an indefinite-length string holds only definite strings of its type. A test of 20,000 random malformed inputs at every chunk size finds no error that depends on where the chunks end.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="84-98,221-231"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** A malformed header, or a container too deep: end the item just after it
- * (`headerEnd`, including any argument bytes the decoder reads to find the
- * fault), so the decoder reads up to this point and reports the error itself.
- * Before reading a container's items, the decoder checks its declared length
- * against the bytes left, so it is given padding past the end: a byte for
- * every item still pending, which the rest of the stream would have to hold.
- * The error is then the same wherever chunk boundaries fall, and however much
- * of the stream has arrived. */
-function deferToDecoder(scan: ScanState, headerEnd: number): number {
-  scan.lookahead = scan.pending;
-  scan.position = headerEnd;
+  <p>Errors stay identical however the input is chunked because every item is judged one way: as <code>decode()</code> judges its first <code>maxItemBytes</code> bytes. The scanner checks array and map limits in the same order as the decoder, using the same <code>containerLimits</code>, and otherwise settles on a verdict and lets the decoder find the error:</p>
+  <ul>
+    <li><strong>A fault.</strong> For a malformed header, or a container one level too deep, <code>deferToDecoder</code> ends the scanned bytes just after that header, so the decoder reads up to it and reports its own error. The decoder checks a container's declared length against the bytes left before reading its items, so the scan also waits for a byte per item still pending, as the rest of the stream would have to hold them; otherwise <code>83 ff 01 02</code> would be <code>truncated</code> when split after the <code>ff</code> and <code>invalid-header</code> when not. If the stream ends first, the decoder judges what arrived, as <code>decode()</code> does: <code>a1 ff</code> alone is <code>truncated</code>.</li>
+    <li><strong>Over the limit.</strong> An item shown to need more than <code>maxItemBytes</code> is <code>item-limit</code>, unless decoding its first <code>maxItemBytes</code> bytes finds an error before that, as in-place decoding would. When the header itself declares more than fits (a 4 GB string), the decoder can't read past it, so <code>overLimit</code> needs nothing more to arrive.</li>
+    <li><strong>The end of the stream.</strong> <code>end()</code> decodes what arrived of an unfinished item, so an error in it is reported, as it would be in one large chunk; otherwise the item was cut off.</li>
+  </ul>
+  <p>The scanner also checks that an indefinite-length string holds only definite strings of its type. A test of 120,000 random malformed sequences, with items over 1 KiB, cut-off endings and several <code>maxItemBytes</code> values, finds no error that depends on where the chunks end, and none that differs from reading item by item with <code>read()</code>.</p>
+<figure class="code" data-source="src/sequence.ts" data-lines="97-134,263-298"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** End the scan with a verdict on `[start, extentEnd)`: 0 if those bytes have
+ * all arrived, otherwise how many more are needed. */
+function settle(scan: ScanState, verdict: number, extentEnd: number, end: number, padding = 0): number {
+  scan.verdict = verdict;
+  scan.position = extentEnd;
+  scan.padding = padding;
   scan.open.length = 0;
   scan.pending = 0;
-  return 0;
+  return extentEnd &gt; end ? extentEnd - end : 0;
+}
+
+/** A malformed header, or a container too deep, which the decoder reports
+ * itself. The scanned bytes run to just after the header (`headerEnd`,
+ * including any argument bytes the decoder reads to find the fault), and on
+ * for a byte per item still pending besides the one this header starts: before
+ * reading a container's items, the decoder checks its declared length against
+ * the bytes left, and the rest of the stream would have to hold those. They
+ * are waited for, so if the stream ends first, the decoder judges what
+ * arrived, as decode() would (`a1 ff` alone is truncated; `ff` alone is
+ * invalid-header at once). As in place, at most maxItemBytes are read. */
+function deferToDecoder(scan: ScanState, headerEnd: number, start: number, end: number, maxItemBytes: number): number {
+  const needed = headerEnd + Math.max(0, scan.pending - 1);
+  return settle(scan, Verdict.Fault, Math.min(needed, start + maxItemBytes), end);
+}
+
+/** The item needs more than maxItemBytes. Decoding its first maxItemBytes
+ * bytes may still find an error before that, which is reported instead, as an
+ * in-place decode would report it. When the header just read declares more
+ * than fits (`ownEnd`, the end of its payload or the bytes its items need),
+ * the decoder can't read past it, so it is given the bytes up to it and
+ * padding for its enclosing containers' length checks: nothing more need
+ * arrive. Otherwise the first maxItemBytes bytes are waited for. */
+function overLimit(scan: ScanState, start: number, end: number, maxItemBytes: number, headerEnd: number, pendingBefore: number, ownEnd: number): number {
+  if (ownEnd &gt; start + maxItemBytes &amp;&amp; ownEnd &gt; headerEnd + pendingBefore) {
+    return settle(scan, Verdict.OverLimit, headerEnd, end, pendingBefore);
+  }
+  return settle(scan, Verdict.OverLimit, start + maxItemBytes, end);
 }
 
 // …
 
-/** Decode the item the scan just completed, bytes[start, scan.position). A
- * fault the scanner deferred is read from a copy with the padding it asked
- * for, so the decoder reaches the fault and reports it. Offsets are
- * relative to `start`. */
+/** Judge the bytes the scan settled on, bytes[start, scan.position): decode
+ * a complete item; for a fault or an item over maxItemBytes, decode them (with
+ * any padding the scan asked for) to find the error. Offsets are relative to
+ * `start`. */
 function decodeScanned(bytes: Uint8Array, start: number): Value {
-  if (scan.lookahead === 0) return readWhole(binary(bytes.subarray(start, scan.position)), options);
-  const padded = new Uint8Array(scan.position - start + scan.lookahead);
-  padded.set(bytes.subarray(start, scan.position));
-  read(binary(padded), 0, options); // throws, at the fault or before it
-  return fail('invalid-header', scan.position - start - 1, 'Malformed CBOR item');
+  const scanned = bytes.subarray(start, scan.position);
+  if (scan.verdict === Verdict.Complete) return readWhole(binary(scanned), options);
+  let view = scanned;
+  if (scan.padding &gt; 0) {
+    view = new Uint8Array(scanned.length + scan.padding);
+    view.set(scanned);
+  }
+  try {
+    read(binary(view), 0, options); // throws, at the fault or before it
+  } catch (error) {
+    // Cut off at maxItemBytes: the item needs more than that.
+    const pastLimit = scan.verdict === Verdict.OverLimit || scanned.length &gt;= maxItemBytes;
+    if (!(pastLimit &amp;&amp; error instanceof CborError &amp;&amp; error.code === 'truncated')) throw error;
+  }
+  return fail('item-limit', 0, 'Item exceeds maxItemBytes');
+}
+
+/** The stream ended inside an item. What arrived is decoded (at most
+ * maxItemBytes of it), as decode() would decode it: an error found there is
+ * reported, wherever chunk boundaries fell. Otherwise the item was cut off,
+ * or had already been shown to exceed maxItemBytes. */
+function endInsideItem(): unknown {
+  try {
+    read(binary(assembly!.subarray(0, Math.min(filled, maxItemBytes))), 0, options);
+  } catch (error) {
+    if (!(error instanceof CborError &amp;&amp; error.code === 'truncated')) return atStreamOffset(error, itemOffset);
+  }
+  return scan.verdict === Verdict.OverLimit
+    ? new CborError('item-limit', itemOffset, 'Item exceeds maxItemBytes')
+    : new CborError('truncated', itemOffset, 'Stream ended inside a CBOR item');
 }</code></pre></figure></section>
   <section class="topic">  <h3 id="streaming-in-chunk">Decoding in place, scanning near the end</h3>
-  <p>Within a chunk the decoder calls the ordinary <code>read</code>. Only in the last <code>SCAN_AHEAD_BYTES</code> does it scan first. If a <code>truncated</code> error still escapes the decode, the scan settles whether the item really was cut off.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="282-320"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Decode items in place from the chunk. Only the last item can be cut off
+  <p>Within a chunk the decoder calls the ordinary <code>read</code>, over at most <code>maxItemBytes</code> bytes of the item, as the scan would gather it. Only in the last <code>SCAN_AHEAD_BYTES</code> does it scan first. If a <code>truncated</code> error still escapes the decode, the scan settles whether the item really was cut off, taking the rest of the chunk in blocks only as far as it needs.</p>
+<figure class="code" data-source="src/sequence.ts" data-lines="349-401"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">/** Decode items in place from the chunk. Only the last item can be cut off
  * by the chunk's end; it then moves to the spanning path. */
 function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value) =&gt; void): void {
-  const buffer = binary(chunk);
+  // An item is read from at most maxItemBytes bytes, as the scan would
+  // gather it. In a chunk longer than that, the view ends no further than
+  // maxItemBytes past the item, and is widened when an item reaches its end.
+  let view = binary(chunk);
+  let viewEnd = chunk.length;
   while (offset &lt; chunk.length) {
     if (chunk.length - offset &lt; SCAN_AHEAD_BYTES) {
       resetScan(scan, offset);
       let needed: number;
       try {
         needed = scanItem(chunk, offset, chunk.length, scan, maxItemBytes, limits, options);
-        if (needed === 0 &amp;&amp; scan.lookahead &gt; 0) decodeScanned(chunk, offset); // a fault: throws
+        if (needed === 0 &amp;&amp; scan.verdict !== Verdict.Complete) decodeScanned(chunk, offset); // throws
       } catch (error) {
         throw atStreamOffset(error, streamOffset + offset);
       }
       if (needed &gt; 0) {
-        beginSpanning(chunk, offset);
+        beginSpanning(chunk, offset, chunk.length);
         return;
       }
+    }
+    if (viewEnd - offset &gt; maxItemBytes) {
+      viewEnd = offset + maxItemBytes;
+      view = binary(chunk.subarray(0, viewEnd));
     }
     let value: Value;
     let next: number;
     try {
-      [value, next] = read(buffer, offset, options);
+      [value, next] = read(view, offset, options);
     } catch (error) {
       if (!(error instanceof CborError &amp;&amp; error.code === 'truncated')) throw atStreamOffset(error, streamOffset);
-      // Probably cut off by the chunk's end. The scan settles it: either more
-      // bytes are needed, or the item is complete (and decoding it reports
-      // its real error, or it decodes and we carry on after it).
-      beginSpanning(chunk, offset);
-      const resumeAt = continueSpanning(NO_BYTES, onValue);
+      if (viewEnd &lt; chunk.length &amp;&amp; viewEnd &lt; offset + maxItemBytes) {
+        viewEnd = Math.min(chunk.length, offset + maxItemBytes);
+        view = binary(chunk.subarray(0, viewEnd));
+        continue;
+      }
+      // Cut off by the chunk's end, or by maxItemBytes. The scan settles it:
+      // more bytes are needed, or the item can be judged (decoding it reports
+      // its error, or it decodes and we carry on after it). The scan takes
+      // the rest of the chunk in blocks, only as far as it needs.
+      const taken = Math.min(chunk.length, offset + ASSEMBLY_BLOCK);
+      beginSpanning(chunk, offset, taken);
+      const resumeAt = continueSpanning(chunk.subarray(taken), onValue);
       if (assembly !== undefined) return;
-      offset = chunk.length + resumeAt;
+      offset = taken + resumeAt;
       continue;
     }
-    if (next - offset &gt; maxItemBytes) fail('item-limit', streamOffset + offset, 'Item exceeds maxItemBytes');
     offset = next;
     onValue(value);
   }
@@ -2042,7 +2128,7 @@ function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value
   <p>BENCHMARK.md explains the scan-ahead: exceptions had cost about 3.7 µs per chunk boundary, almost all of it stack-trace capture. With 1 KiB chunks, 100,000 rows took 55 ms before the change and 35 ms after.</p></section>
   <section class="topic">  <h3 id="streaming-assembly">The assembly buffer</h3>
   <p>An item that runs past the end of a chunk is copied into an assembly buffer, a new one for each spanning item, so values that borrow from it stay valid. Each later chunk feeds it in blocks of at least <code>ASSEMBLY_BLOCK</code> bytes until the scan reports the item complete. Then it is decoded once, and normal decoding resumes in the chunk just after the item's end.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="233-280"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">function append(chunk: Uint8Array, start: number, end: number): void {
+<figure class="code" data-source="src/sequence.ts" data-lines="300-347"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">function append(chunk: Uint8Array, start: number, end: number): void {
   const needed = filled + end - start;
   if (assembly === undefined || needed &gt; assembly.length) {
     const larger = new Uint8Array(Math.max(needed, 2 * (assembly?.length ?? 0), ASSEMBLY_BLOCK));
@@ -2053,13 +2139,13 @@ function decodeInChunk(chunk: Uint8Array, offset: number, onValue: (value: Value
   filled = needed;
 }
 
-/** Start assembling an item that runs past the end of the chunk. */
-function beginSpanning(chunk: Uint8Array, start: number): void {
+/** Start assembling an item that runs past `end`, from chunk[start, end). */
+function beginSpanning(chunk: Uint8Array, start: number, end: number): void {
   assembly = undefined;
   filled = 0;
   itemOffset = streamOffset + start;
   resetScan(scan, 0);
-  append(chunk, start, chunk.length);
+  append(chunk, start, end);
 }
 
 /** Feed the spanning item from `chunk`. Returns where in the chunk normal
@@ -2090,8 +2176,8 @@ function continueSpanning(chunk: Uint8Array, onValue: (value: Value) =&gt; void)
     taken += block;
   }
 }</code></pre></figure>
-  <p>The decoder's public surface is two methods. A decoder that has thrown stays failed, <code>push</code> after <code>end()</code> or from inside its own callback is a <code>TypeError</code>, and errors carry absolute stream offsets.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="322-350"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">return {
+  <p>The decoder's public surface is two methods. A decoder that has thrown stays failed, <code>push</code> after <code>end()</code> or from inside its own callback is a <code>TypeError</code>, and errors carry absolute stream offsets. <code>end()</code> inside an unfinished item reports what decoding the bytes that arrived finds: <code>truncated</code>, or an error in them.</p>
+<figure class="code" data-source="src/sequence.ts" data-lines="403-431"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">return {
   push(chunk, onValue) {
     if (failure !== undefined) throw failure;
     if (ended) throw new TypeError('push() after end()');
@@ -2113,7 +2199,7 @@ function continueSpanning(chunk: Uint8Array, onValue: (value: Value) =&gt; void)
     if (failure !== undefined) throw failure;
     ended = true;
     if (assembly !== undefined) {
-      failure = new CborError('truncated', itemOffset, 'Stream ended inside a CBOR item');
+      failure = endInsideItem();
       throw failure;
     }
   },
@@ -2121,7 +2207,7 @@ function continueSpanning(chunk: Uint8Array, onValue: (value: Value) =&gt; void)
   get offset() { return streamOffset; },
 };</code></pre></figure>
   <h4 id="streaming-item-limit">Bounded buffering</h4>
-  <p><code>maxItemBytes</code> (default 16 MiB) caps one item's encoded size. For an item still arriving, the scanner checks it from headers, before the bytes arrive, so a short header claiming a 4 GB string can't make the decoder buffer it. The other decode limits (<code>maxDepth</code>, <code>maxArrayLength</code>, <code>maxMapEntries</code> and the allocation budget) apply to each item, and depth and length limits are checked from headers as an item arrives.</p></section>
+  <p><code>maxItemBytes</code> (default 16 MiB) caps one item's encoded size. For an item still arriving, the scanner checks it from headers, before the bytes arrive, so a short header claiming a 4 GB string can't make the decoder buffer it. An error in the item's first <code>maxItemBytes</code> bytes is still reported before <code>item-limit</code>, wherever chunks end. The other decode limits (<code>maxDepth</code>, <code>maxArrayLength</code>, <code>maxMapEntries</code> and the allocation budget) apply to each item, and depth and length limits are checked from headers as an item arrives.</p></section>
   <section class="topic">  <h3 id="streaming-adapters">The Web Streams adapters</h3>
   <p><code>decodeStream</code> is a <code>TransformStream</code> around one decoder. With <code>batch: true</code> it emits one array per input chunk instead of one value per step: each Web Streams step costs about 1 µs in Node, more than decoding a small value.</p>
 <figure class="code" data-source="src/stream.ts" data-lines="46-73"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/stream.ts">src/stream.ts</a></figcaption><pre><code class="language-ts">// Batch modes exist because each Web Streams step costs about 1 µs per chunk
@@ -2180,7 +2266,7 @@ export async function* decodeSequence(source: ByteSource, options: SequenceDecod
 }</code></pre></figure>
   <h4 id="streaming-encoding-sequences">Encoding sequences</h4>
   <p>The encoder has two modes. With <code>chunkBytes: 0</code> (the default) each value becomes its own owned chunk, for the lowest latency. With <code>chunkBytes: N</code> values are written straight into a growable chunk, which is emitted once it holds at least N bytes. An unsupported value throws and leaves no partial bytes behind.</p>
-<figure class="code" data-source="src/sequence.ts" data-lines="368-400"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">export function createSequenceEncoder(options: SequenceEncodeOptions = {}): SequenceEncoder {
+<figure class="code" data-source="src/sequence.ts" data-lines="449-481"><figcaption><a href="https://github.com/davidgtonge/pure-cbor/blob/main/src/sequence.ts">src/sequence.ts</a></figcaption><pre><code class="language-ts">export function createSequenceEncoder(options: SequenceEncodeOptions = {}): SequenceEncoder {
   const chunkBytes = options.chunkBytes ?? 0;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes &lt; 0) throw new RangeError('Invalid chunkBytes');
   if (chunkBytes === 0) {
@@ -2550,7 +2636,7 @@ npm test</code></pre></figure></section>
   <ul>
     <li>Every split point of a mixed sequence, every chunk size from 1 to 64 bytes, and 200 random chunkings decode to the same values.</li>
     <li>A linear-time check: 4× the data takes about 4× the time, so quadratic rescanning would fail.</li>
-    <li>Malformed input gives the same error code under every chunking, including input nested past <code>maxDepth</code> that hasn't fully arrived.</li>
+    <li>Malformed input gives the same error code under every chunking, including input nested past <code>maxDepth</code> that hasn't fully arrived, items over <code>maxItemBytes</code>, and streams that end inside an item; the code matches reading item by item with <code>read()</code>.</li>
     <li>Limits, absolute offsets, cancellation, lazy pulling and both batch modes; borrowed values stay valid as later chunks arrive.</li>
   </ul></section>
   <section class="topic">  <h3 id="correctness-hostile">Hostile input</h3>
@@ -2635,7 +2721,7 @@ export type MeasureValue = (value: Value, upper: boolean, depth: number, shortes
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/string.ts">string.ts</a></th><td>UTF-8: sizing, single-pass writes with a back-patched header, short ASCII and short UTF-8 decode paths, strict <code>TextDecoder</code> fallback.</td><td><a href="#encode-strings">Encode</a>, <a href="#decode-text">Decode</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/simple.ts">simple.ts</a></th><td>Major type 7: <code>false</code>, <code>true</code>, <code>null</code>, <code>undefined</code>, the <code>SimpleValue</code> variant, and float dispatch.</td><td><a href="#decode-read-item">Decode</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/tag.ts">tag.ts</a></th><td>The <code>Tagged</code> variant, dates, and built-in and custom tag decoding.</td><td><a href="#principles-variants">Principles</a>, <a href="#decode-tags">Decode</a></td></tr>
-        <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/bignum.ts">bignum.ts</a></th><td><code>bigint</code> to and from 64-bit integers and bignums (tags 2 and 3). A bignum decodes as the integer it stands for: a number when safe.</td><td></td></tr>
+        <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/bignum.ts">bignum.ts</a></th><td><code>bigint</code> to and from 64-bit integers and bignums (tags 2 and 3). A bignum decodes as the integer it stands for: a number when safe. Bytes and hex text meet through lookup tables, so a 4 MiB bignum decodes in about 30 ms.</td><td></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/indefinite.ts">indefinite.ts</a></th><td>Indefinite-length byte and text strings. Decode only; the library always encodes definite lengths.</td><td></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/typed-array.ts">typed-array.ts</a></th><td>RFC 8746 typed-array tags, payload ownership (copy or borrow) and byte order; byte strings.</td><td><a href="#decode-tags">Decode</a></td></tr>
         <tr><th scope="row"><a class="module-name" href="https://github.com/davidgtonge/pure-cbor/blob/main/src/scalar.ts">scalar.ts</a></th><td>The shared scalar writer used by the dispatcher.</td><td><a href="#encode-scalars">Encode</a></td></tr>
