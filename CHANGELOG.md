@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.1
+
+Fixes:
+
+- **Bignums were slow to decode and encode.**
+  - Converting between a bignum's bytes and its hex text took a function call per byte, about 190 ns, so a 4 MiB bignum took 0.8 s to decode. With default options and with `STRICT_DECODE` alike, one stream item of up to 16 MiB could cost seconds of CPU.
+  - Hex now goes through lookup tables, and long bignums are decoded through one native text decode: 4 MiB decodes in about 30 ms and encodes in about 50 ms.
+  - Encoding a bignum also built its bytes three times, to size and then write it. It now builds them once, so small bignums encode about 6× faster.
+- **The encoder could still write a map its own decoder rejects.** A value and the same value in tag 55799, such as `Map{1, tagged(55799, 1)}`, were two keys when encoding, but decoding drops tag 55799 and found key `1` twice. Tag 55799 leaves the meaning of what it encloses unchanged (RFC 8949 §3.4.6), so such keys are now the same key, a `duplicate-key` error.
+- **Stream errors still differed from `decode()` and with chunking in a few cases.**
+  - A fault the stream ended just after, such as `a1 ff`, was `invalid-header` from the stream but `truncated` from `decode()`. The stream padded the input with zeros where `decode()` saw its end.
+  - A stream that ended inside an item reported `truncated` even when what had arrived held an error. In one large chunk, that error was reported instead.
+  - An item over `maxItemBytes` that also held an error could report either, depending on chunking.
+  - Now every item is judged as `decode()` would judge its first `maxItemBytes` bytes. In place, an item is read from at most that many bytes. The scanner waits for the bytes the decoder's length checks need, rather than padding with zeros. An item shown to exceed the limit is checked for an earlier error before `item-limit`. And `end()` decodes what arrived of an unfinished item. A random test of 120,000 malformed sequences, including items over 1 KiB and several `maxItemBytes` values, found no error that depends on chunking and none that differs from item-by-item `read()`; against 1.2.0 it found both.
+
 ## 1.2.0
 
 Fixes, found by checking pure-cbor against bugs reported in other CBOR libraries:
