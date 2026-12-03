@@ -248,7 +248,10 @@ test('malformed input reports the same error code however it is chunked', () => 
     '9f9f9f9f9f9f', '8181818181', '818181819a00000002', '81818181b9000a', '81818181c600', '81818181d9d9f700',
     '8181818180', '81818181a0', '8181818181' + '00',
     // Typed-array tags read their byte string directly, uncounted.
-    '81818181d8404101', '81818181d840d8404101', 'd8409f', 'd8405f4101ff', 'd840', '81818181d8455f'];
+    '81818181d8404101', '81818181d840d8404101', 'd8409f', 'd8405f4101ff', 'd840', '81818181d8455f',
+    // Faults the stream ends just after, which decode() reads as cut off, and
+    // faults inside items the stream ends within.
+    'a1ff', 'a20000ff', '82ff', '9f81ff', 'bf01ff', '8262c328', '8261', 'c06474657374', '9fc000', 'd9d9f7'];
   const prefix = encode({ ok: [1, 'x'] });
   for (const malformed of cases) {
     const bytes = concat([prefix, hex(malformed)]);
@@ -261,6 +264,27 @@ test('malformed input reports the same error code however it is chunked', () => 
     try { decode(hex(malformed), { maxDepth: 4 }); whole = 'ok'; } catch (e) { whole = e.code; }
     assert.deepEqual([...codes], [whole], `${malformed}: ${[...codes]} vs decode() ${whole}`);
   }
+});
+
+test('an item is judged by its first maxItemBytes bytes, however it is chunked', () => {
+  const sizes = [[1], [7], [1000], [1025], [1 << 20]];
+  const codes = (bytes, options) => new Set(sizes.map(size => {
+    try { decodeChunked(bytes, size, options); return 'ok'; } catch (e) { return e.code; }
+  }));
+  const text = (length, last = 0x61) => [...encode('x'.repeat(length)).subarray(0, -length), ...new Array(length - 1).fill(0x61), last];
+  // An array declaring more than fits: item-limit from its header.
+  const declared = Uint8Array.from([0x99, 0x07, 0xd0, ...new Array(1999).fill(1), 0x1c]);
+  assert.deepEqual([...codes(declared, { maxItemBytes: 1000 })], ['item-limit']);
+  // Within the first maxItemBytes bytes, an invalid string is found first.
+  const early = Uint8Array.from([0x99, 0x02, 0x58, ...text(450), ...text(10, 0xc3), ...new Array(598).fill(0)]);
+  assert.deepEqual([...codes(early, { maxItemBytes: 1000 })], ['invalid-utf8']);
+  // Past them, it isn't reached: item-limit.
+  const late = Uint8Array.from([0x99, 0x02, 0x58, ...text(990), ...text(10, 0xc3), ...new Array(598).fill(0)]);
+  assert.deepEqual([...codes(late, { maxItemBytes: 1000 })], ['item-limit']);
+  // A large item the stream ends inside: the fault in what arrived, or truncated.
+  const cut = Uint8Array.from([0x82, ...text(3000, 0xc3)]);
+  assert.deepEqual([...codes(cut)], ['invalid-utf8']);
+  assert.deepEqual([...codes(Uint8Array.from([0x82, ...text(3000)]))], ['truncated']);
 });
 
 test('batch decodeStream: one array per chunk that completes values', async () => {
