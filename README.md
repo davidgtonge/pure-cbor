@@ -221,7 +221,7 @@ import { createSequenceDecoder, createSequenceEncoder } from 'pure-cbor';
 
 const decoder = createSequenceDecoder();
 socket.onmessage = event => decoder.push(new Uint8Array(event.data), handle);
-socket.onclose = () => decoder.end(); // throws `truncated` if an item was cut off
+socket.onclose = () => decoder.end(); // throws if an item was cut off: `truncated`, or an error in what arrived
 
 const encoder = createSequenceEncoder({ chunkBytes: 16384 });
 for (const row of rows) encoder.push(row, send);
@@ -232,11 +232,11 @@ encoder.flush(send);
 - Items that sit inside a chunk are decoded in place, with nothing extra.
 - An item that runs past the end of a chunk is gathered by a header-only scanner. The scanner keeps one small entry per open container (so at most `maxDepth`) and resumes where it stopped, so decoding is linear in the input whatever the chunking.
 - Near the end of each chunk, items are checked with the scanner before decoding, so a cut-off item is detected without an exception.
-- Malformed input reports the same error code however it's chunked.
+- Malformed input reports the same error code however it's chunked: an item is judged as `decode()` would judge its first `maxItemBytes` bytes. A stream that ends inside an item reports what `decode()` reports for the bytes that arrived (`truncated`, or an error found in them).
 - Errors carry absolute stream offsets.
 
 **Limits**
-- `maxItemBytes` (default 16 MiB) caps one item's encoded size. For an item that runs past the end of a chunk it's checked from headers before the bytes arrive, so a short header claiming a 4 GB string can't make the decoder buffer it. An item that arrives whole within one chunk is decoded in place and then checked.
+- `maxItemBytes` (default 16 MiB) caps one item's encoded size. It's checked from headers before the bytes arrive, so a short header claiming a 4 GB string can't make the decoder buffer it. An error within the item's first `maxItemBytes` bytes is still reported before `item-limit`, as in-place decoding, which reads at most that many, would find it.
 - All decode limits (`maxDepth`, `maxArrayLength`, `maxMapEntries`, the allocation budget) apply to each item. Depth and length limits are checked from headers as an item arrives, so a deeply nested item fails at the level that exceeds `maxDepth`, not after it has been buffered.
 
 **Encoding**
@@ -342,6 +342,7 @@ Notes:
 - **Duplicate keys on encode.** A map can hold keys that are distinct in JavaScript but written as the same CBOR value:
   - `1` and `1n`, or two equal byte strings, arrays, maps, dates or tags;
   - a `Date` and `tagged(1, its seconds)`, a typed array and its tag over the same bytes, or a large `bigint` and its bignum tag;
+  - a value and the same value in tag 55799 (self-described CBOR), which changes nothing about what it encloses (RFC 8949 §3.4.6);
   - an integer and a bignum tag of the same value, such as `1` and `tagged(2, h'01')`;
   - text keys that differ only in lone surrogates, since each is written as U+FFFD.
 
